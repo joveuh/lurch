@@ -135,10 +135,13 @@ function el(tag, attrs = {}, ...kids) {
   return node;
 }
 
+// the card that waits for the owner: the running task's own one first, because a card about the settings can wait beside it
+const waitingCard = () => state.cards.find((c) => c.waiting && c.run_id) || state.cards.find((c) => c.waiting);
+
 // ---- what the bubble says: one place decides the mode and the words
 function view() {
   if (!state) return { mode: "connecting", label: "Connecting", stop: false };
-  const waiting = state.cards.find((c) => c.waiting);
+  const waiting = state.cards.find((c) => c.waiting && c.run_id);      // a card about the settings holds no task up
   if (micError) return { mode: "error", label: micError, stop: false };
   if (state.running) {
     if (state.listening && (speaking || waiting?.kind === "question")) return { mode: "listening", label: "Listening", stop: true };
@@ -155,7 +158,7 @@ function view() {
 
 const spoken = () => Boolean(state && state.run && ["mic", "handy", "direct"].includes(state.run.via));
 const runningId = () => state && state.running && state.run ? state.run.id : "";
-const waitingId = () => (state && state.cards.find((c) => c.waiting) || {}).id || "";
+const waitingId = () => (state && waitingCard() || {}).id || "";
 
 // A closed bubble comes back for a new task, for a new question, and when the task it was closed on has ended.
 function isVisible() {

@@ -226,7 +226,63 @@ async function permissionInABrowser() {
   dom.window.close()
 }
 
-const parts = { speech, nothingDownloaded, shortcutInTheApp, shortcutInABrowser, permissionInTheApp, permissionInABrowser }
+// "Ask for a Go before" on the Safety page, and the notes around it, which have to agree with the level
+async function askBefore() {
+  const { dom, $, open, settings } = await load()
+  open('safety')
+  const select = $('#ask-before'), auto = $('#auto')
+  const change = (node) => node.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  const pick = async (level) => {
+    select.value = level
+    change(select)
+    await waitFor(level + ' to be saved', async () => (await settings()).ask_before === level)
+    await waitFor('the page to show it', () => select.value === level && !select.disabled)
+  }
+  assert.equal($('label[for=ask-before]').textContent, 'Ask for a Go before')
+  assert.deepEqual([...select.options].map((o) => [o.value, o.textContent]), [
+    ['sending', 'Sending, booking, paying and deleting'], ['paying', 'Booking, paying and deleting'], ['nothing', 'Nothing']])
+  assert.equal(select.value, 'sending')
+  assert.equal($('#ask-note').textContent, 'Every step that sends, submits, books, pays or deletes waits for your Go.')
+  assert.match($('#auto-note').textContent, /stops before anything that sends, submits, books, pays or deletes/)
+  assert.match($('#confirm-note').textContent, /Paying, deleting, running a command and changing Lurch's own settings always take a click/)
+  await pick('paying')
+  await waitFor('its note', () => $('#ask-note').textContent
+    === 'Your command is the Go for sending and submitting. Booking, paying and deleting still wait for you.')
+  assert.match($('#auto-note').textContent, /stops before anything that books, pays or deletes/)
+  await pick('nothing')
+  await waitFor('its note', () => $('#ask-note').textContent.includes('with no card for you to stop it'))
+  assert.match($('#auto-note').textContent, /does nearly every step by itself/)
+  assert.doesNotMatch($('#auto-note').textContent + $('#confirm-note').textContent, /stops before/)
+  auto.checked = false
+  change(auto)
+  await waitFor('the select to be off', () => select.disabled)
+  assert.equal(select.value, 'nothing')
+  assert.equal($('#ask-note').textContent, 'This counts only while Auto mode is on.')
+  assert.equal($('#auto-note').textContent, 'Off. Every click and keystroke asks you first.')
+  dom.window.close()
+}
+
+// a card about the settings belongs to no task, so a running one doesn't look held up by it
+async function cardAboutSettings() {
+  const { dom, $ } = await load()
+  const bubble = (await JSDOM.fromURL(base + '/bubble', {
+    runScripts: 'dangerously',
+    pretendToBeVisual: true,
+    beforeParse(window) { window.fetch = (url, opts) => fetch(new URL(url, base), opts) },
+  })).window.document
+  const label = () => bubble.querySelector('#label').textContent, foot = () => $('#foot-says').textContent
+  const post = (path, body) => fetch(base + path, { method: 'POST', body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', 'X-Lurch-Token': dom.window.eval('TOKEN') } })
+  const idle = () => label() === 'Control computer' && foot() === 'Needs your Go' && bubble.querySelector('.card.confirm')
+  await waitFor('the card on both pages', idle)
+  await post('/voice/command', { text: 'read the headline', via: 'mic' })
+  await waitFor('the title in the bubble', () => label() === 'Read the headline')
+  await waitFor('the task in the window', () => foot() === 'Working')
+  await post('/voice/stop', {})
+  await waitFor('the card to be what is left', idle)
+}
+
+const parts = { askBefore, cardAboutSettings, speech, nothingDownloaded, shortcutInTheApp, shortcutInABrowser, permissionInTheApp, permissionInABrowser }
 await parts[which]()
 console.log('settings page: all checks passed')
 process.exit(0)

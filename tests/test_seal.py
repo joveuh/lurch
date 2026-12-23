@@ -2,6 +2,7 @@
 import os
 import pwd
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from scratch_home import SCRATCH_HOME  # noqa: E402
+from scratch_home import OSASCRIPT_CALLS, SCRATCH_HOME  # noqa: E402
 import lurch as tv  # noqa: E402
 
 SCRIPT = str(Path(tv.__file__).resolve())
@@ -47,6 +48,30 @@ class SealTests(unittest.TestCase):
             self.assertTrue(seal, f"{file.name} never imports scratch_home")
             self.assertTrue(server, f"{file.name} never imports the server")
             self.assertLess(seal.start(), server.start(), f"{file.name} imports the server before scratch_home")
+
+
+class NotificationTests(unittest.TestCase):
+    """macOS shows what `osascript` posts on the real screen, and keeps it."""
+
+    def test_a_notification_from_a_test_or_a_program_it_starts_reaches_only_the_stand_in(self):
+        self.assertTrue(shutil.which("osascript").startswith(SCRATCH_HOME))
+        words = f"seal {os.getpid()}"
+        tv.PeekabooBackend(tv.Settings(), Path(SCRATCH_HOME) / "shots").notify(f"{words} here")
+        code = (f"import sys; sys.path.insert(0, {str(Path(SCRIPT).parent)!r}); import {Path(SCRIPT).stem} as t; "
+                f"t.PeekabooBackend(t.Settings(), t.home_dir() / 'shots').notify('{words} there')")
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        calls = Path(OSASCRIPT_CALLS).read_text(encoding="utf-8")
+        self.assertIn(f"{words} here", calls)
+        self.assertIn(f"{words} there", calls)
+
+    def test_every_program_that_runs_a_real_model_has_notifications_off(self):
+        folder = Path(__file__).resolve().parent
+        programs = [p for p in [*folder.glob("*.py"), *(folder.parent / "tools").glob("*.py")]
+                    if not p.name.startswith("test_") and '"claude_model"' in p.read_text(encoding="utf-8")]
+        self.assertGreater(len(programs), 3)
+        for program in programs:
+            self.assertIn('"notify": False', program.read_text(encoding="utf-8"), program.name)
 
 
 class ImportedServerTests(unittest.TestCase):

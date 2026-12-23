@@ -6,6 +6,20 @@ No version of Lurch has been released yet. The number in the code is 0.2.0. The 
 
 ### 2026-12-23
 
+- Only your own click can loosen a safety setting. When `settings.json` was changed outside Lurch and would let it do more without asking, Lurch keeps the stricter setting at its next start and shows a card that names each change. Before, such a change counted at once, so a model with the file open in TextEdit could switch the cards off. You may see this card once after this update, because Lurch has no record yet of what it last wrote. It can then also name choices you made on the settings page before the update.
+- A step that could change Lurch's own settings from another app waits for a click with every choice under **Ask for a Go before**: typing the path of the `~/.lurch` folder, and pressing, typing or choosing a menu item in a window that shows that folder or a file in it.
+- With **Ask for a Go before** set to "Nothing", Return in a code editor and the keys that open a launcher now wait too, because what is typed there can run a command. Return in a terminal or a code editor, and opening a launcher, take a click: a spoken yes no longer counts.
+- Another web page that has Lurch's token can no longer loosen any setting under Safety. It can still make one stricter, such as turning Auto mode off. Before, only **Ask for a Go before** was closed to it.
+- When you say that a page is already open, Lurch goes to it: in a window behind, on another screen, in a tab behind another tab, or in the Dock. Before, it could minimize the window that held the page and open the page a second time.
+- Opening an app tells the model which windows the app has and which one is in front. When the first look still shows the window before, Lurch looks again.
+- With 1 screen, Lurch can now list the open windows and bring one of them to the front too.
+- Before Lurch opens a website, it checks whether a window or a tab of that site is open already, and tells the model once. A plain command such as "open amazon.ca" still opens it at once.
+- "Open Claude" no longer ends in "that gives Lurch" when a pane of the Claude app shows Lurch's own page. The model is told that Claude is in front and how to leave that page, and it still can't press anything in a window that shows it.
+- When 2 apps fit a name you say and neither or both are open, Lurch asks which one and names both. Only its own name ever means Lurch.
+- The tests no longer post notifications on the Mac that runs them.
+- `actions.log` records the number of the window a step opened, closed, minimized or moved.
+- A new setting under Safety, **Ask for a Go before**, lets your own command count as the Go. With "Booking, paying and deleting", Lurch sends and submits without a card. With "Nothing", it does every step without one. The default stays "Sending, booking, paying and deleting". Tasks from an outside agent, a script or another web page wait as before with every choice, and `actions.log` marks a step that went ahead this way with "done on your command". When you tell Lurch to stop asking, it says where you can change this, and it never changes it itself.
+- After typing with Return, the model is told that Return was pressed and the text was sent, so it doesn't click Send as well. Before, it heard only "Done." and clicked Send after a message that was already sent. When the page still shows the words in its box, the model looks again before it sends anything a second time.
 - You can keep talking. A task said at the start of a long talk starts while you're still talking, because a long talk is now cut into pieces of 14 seconds at most. Before, the pieces were up to 25 seconds long.
 - Say "wait a minute" or "hold on" during a task and nothing happens until you speak again. With no task running, nothing starts.
 - Change your mind and the next step is decided again: "no wait, open Reminders" or "actually, don't".

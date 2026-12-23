@@ -250,7 +250,7 @@ class AfterGoTests(Gate):
         self.model.script = [call("press", key="return"), call("see"), say("ok")]
         self.engine.start("go", via="handy")
         self.wait_done()
-        self.assertEqual(self.last_tool_results(), [tv.OWN_WINDOW_TEXT, tv.OWN_WINDOW_TEXT])
+        self.assertEqual(self.last_tool_results(), [tv.own_page_text("Some New Browser")] * 2)
         self.assertEqual(self.backend.calls, [])
 
 

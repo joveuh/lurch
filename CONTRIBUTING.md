@@ -68,7 +68,7 @@ Without `--rehearse --packages ~/lurch-webtest` it runs once in a real Brave win
 
 ## Try whole conversations
 
-2 programs talk with the real Claude on the pretend screen, and check what it did. `tests/talk_bench.py` plays an owner who keeps talking, interrupts, asks for time or has 2 screens. `tools/memory_check.py` gives commands that only make sense with the ones before them. Both use your Claude plan and touch nothing:
+2 programs talk with the real Claude on the pretend screen, and check what it did. `tests/talk_bench.py` plays an owner who keeps talking, interrupts, asks for time, has 2 screens, says that a page is already open or wants a new session in the Claude app. `tools/memory_check.py` gives commands that only make sense with the ones before them. Both use your Claude plan and touch nothing:
 
 ```bash
 python3 tests/talk_bench.py --all

@@ -752,6 +752,9 @@ class FrontPeekaboo(tv.PeekabooBackend):
     def front_app(self):
         return self.front
 
+    def desk(self):
+        return []                               # and not the windows of the Mac that runs the tests
+
 
 class PeekabooTests(Base):
     def setUp(self):
@@ -763,9 +766,10 @@ class PeekabooTests(Base):
         os.environ["FAKE_PEEKABOO_LOG"] = str(self.calls_path)
         os.environ.pop("FAKE_PEEKABOO_STYLE", None)
         self.settings.update({"peekaboo_bin": str(self.bin)})
-        asking = mock.patch.object(tv, "ask_app_role", return_value=False)      # no test asks a real app anything
-        asking.start()
-        self.addCleanup(asking.stop)
+        for name in ("ask_app_role", "front_document"):                         # no test asks a real app anything
+            asking = mock.patch.object(tv, name, return_value=None)
+            asking.start()
+            self.addCleanup(asking.stop)
         self.use(NotesPeekaboo)
 
     def tearDown(self):
@@ -1198,9 +1202,10 @@ class PageAskingTests(Base):
         self.addCleanup(changed.stop)
         self.settings.update({"peekaboo_bin": str(bin_dir / "peekaboo")})
         self.asked = []
-        asking = mock.patch.object(tv, "ask_app_role", side_effect=self.answer)
-        asking.start()
-        self.addCleanup(asking.stop)
+        for name, answer in (("ask_app_role", self.answer), ("front_document", lambda pid: None)):
+            asking = mock.patch.object(tv, name, side_effect=answer)
+            asking.start()
+            self.addCleanup(asking.stop)
         self.browser = tv.PeekabooBackend(self.settings, Path(self.tmp) / "shots")
         self.browser.settle = 0.0
 

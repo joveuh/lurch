@@ -67,7 +67,8 @@ class PretendMac(tv.PeekabooBackend):
     def install(self):
         """Put the pretend screen's answers in place of the questions Lurch asks macOS. Call `remove` afterwards."""
         self._macos = (tv.on_top, tv.at_point, tv.front_frame, tv.ask_app_role, tv.built_on_chromium, tv.screens,
-                       tv.screen_windows)
+                       tv.screen_windows, tv.front_document)
+        tv.front_document = lambda pid: None
         tv.screens = lambda: [{"frame": [0, 0, 1496, 967], "main": True, "builtin": True}]
         tv.screen_windows = lambda: []
         tv.on_top = lambda point: {"brave": BRAVE, "other": OTHER}.get(self.browser("onTop", x=point[0], y=point[1]))
@@ -79,7 +80,7 @@ class PretendMac(tv.PeekabooBackend):
 
     def remove(self):
         (tv.on_top, tv.at_point, tv.front_frame, tv.ask_app_role, tv.built_on_chromium, tv.screens,
-         tv.screen_windows) = self._macos
+         tv.screen_windows, tv.front_document) = self._macos
 
     # -- what macOS would be asked
     def front_app(self):

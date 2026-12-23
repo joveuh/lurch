@@ -329,7 +329,7 @@ class Screens(Base):
         cmd = tv.ClaudeCodeRunner(self.engine).command(self.run_, True, None)
         self.assertIn('"--screens", "2"', " ".join(cmd))
         names = [t["name"] for t in tv.offered_tools(2)]
-        self.assertEqual(names[-2:], ["windows", "move_window"])
+        self.assertEqual((names[-1], names.count("windows")), ("move_window", 1))
 
 
 class NegativePlaces(unittest.TestCase):

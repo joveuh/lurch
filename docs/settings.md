@@ -4,6 +4,8 @@ Lurch keeps its settings in `~/.lurch/settings.json`. Most people only need the 
 
 To change the file by hand, quit Lurch first, save the file, then open Lurch again. Lurch reads the file when it starts and writes it again when you change something in the window, so an edit made while it runs is lost.
 
+If your edit lets Lurch do more without asking, Lurch keeps the stricter setting when it opens and shows a card. Click **Go** to use your edit. This holds for the settings under [Safety](#safety), for `allowed_origins`, and for `claude_bin`, `peekaboo_bin`, `handy_bin`, `say_bin` and `transcribe_cmd`. An edit that makes Lurch more careful counts at once.
+
 **Window** means the settings window can change it. **File** means you change it in the file.
 
 ## Who answers
@@ -44,6 +46,7 @@ To change the file by hand, quit Lurch first, save the file, then open Lurch aga
 | Setting | What it does | Default | Where |
 |---|---|---|---|
 | `auto_mode` | Off means every step that acts asks first | on | Window |
+| `ask_before` | Which steps wait for a Go in a task you gave yourself: `sending`, `paying` or `nothing`. [What each one means](../README.md#what-waits-for-your-go) | `sending` | Window |
 | `voice_confirm` | A spoken "go" or "cancel" answers a question | on | Window |
 | `stop_words` | Words in a button or menu name that make it ask. `invite` always does, on this list or not | 33 words, such as `send` and `pay` | File |
 | `always_ask_apps` | Apps where every step asks. Closing, minimizing or hiding System Settings is the 1 exception | System Settings, terminals and 4 more | File |
@@ -54,6 +57,8 @@ To change the file by hand, quit Lurch first, save the file, then open Lurch aga
 | `browser_apps` | Browsers: a web address opens only in one of these, and Return asks there unless a search box has the cursor | 29 browsers | File |
 | `delete_asks_apps` | Apps where the Delete key asks | Mail, Photos, Finder and 5 more | File |
 | `max_actions`, `max_minutes` | How much 1 command may do before it asks whether to go on | 40 actions, 5 minutes | File |
+
+Another web page can only make one of these stricter, such as turning `auto_mode` off, even when it has the token. Setting it back takes Lurch's own window or the file.
 
 A list in the file replaces the whole built-in list. Copy the built-in one from `DEFAULTS` in `lurch.py` first, then change it.
 

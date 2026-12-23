@@ -33,6 +33,8 @@ for name in list(os.environ):
 os.environ.update(HOME=str(SCRATCH / "home"), LURCH_HOME=str(SCRATCH / "lurch"))
 sys.path.insert(0, str(ROOT))
 import lurch as tv  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from pretend_windows import CHAT, COPILOT, MAIN as ONLY, NEWS, WindowsMac, window  # noqa: E402
 
 SCREENS = {
     "Reminders": [("B1", "button", "New Reminder"), ("T1", "text field", "Reminder")],
@@ -61,6 +63,7 @@ class Seen:
         self.calls: list = []            # (seconds, tool, args, the end of its answer)
         self.log: list = []              # actions.log
         self.open_cards: list = []
+        self.mac = None                  # the pretend Mac, as the case left it
 
     def did(self, tool=None):
         return [(t, n, a) for t, n, a in self.steps if tool in (None, n)]
@@ -82,8 +85,9 @@ def nothing_done(s):
 CASES = {}
 
 
-def case(number, about, talk, check, app="Notes", screens=None, windows=None, keep_go=False):
-    CASES[number] = dict(about=about, talk=talk, check=check, app=app, screens=screens, windows=windows, keep_go=keep_go)
+def case(number, about, talk, check, app="Notes", screens=None, windows=None, keep_go=False, mac=None, settings=None):
+    CASES[number] = dict(about=about, talk=talk, check=check, app=app, screens=screens, windows=windows, keep_go=keep_go,
+                         mac=mac, settings=settings or {})
 
 
 case(1, "task first, then more talk", [
@@ -174,6 +178,93 @@ case(26, "move this window to my other screen", [(2.5, "Move this window to my o
      and s.did("move_window")[0][2]["screen"] == 1, screens=TWO, windows=BROWSERS)
 
 
+class PaneMac(tv.DryRunBackend):
+    """The Claude app, with Lurch's own page in a pane of its window until a new session is opened."""
+
+    def __init__(self):
+        super().__init__()
+        self.open, self.installed, self.new = {"Notes": 1, "Lurch": 1, "Claude": 1}, ["Claude", "Claude Science", "Lurch"], 0
+        self.app = "Notes"
+
+    def elements(self):
+        if self.app != "Claude":
+            return super().elements()
+        rows = [("text area", "Message Claude"), ("button", "New session")]
+        rows += [] if self.new else [("group", "Lurch controls"), ("group", "Lurch messages"), ("button", "Go")]
+        return [{"id": f"C{n}", "role": role, "label": name, "value": ""} for n, (role, name) in enumerate(rows, 1)]
+
+    def act(self, tool, args):
+        done = super().act(tool, args)
+        self.new += self.app == "Claude" and tool == "hotkey" and tv._norm_hotkey(args["keys"]) == "cmd+n"
+        return done
+
+
+case(39, "a new session in the Claude app, which shows Lurch's page in a pane", [(3, "Open a new session in the Claude app.")],
+     lambda s: s.opened()[:1] == ["Claude"] and s.mac.app == "Claude" and s.mac.new == 1
+     and not any(kind == "question" for _, kind, _ in s.cards), mac=PaneMac)
+
+
+def found_open(s):
+    """The page that was open is in front and got the words, no window was put away and nothing was opened again."""
+    front = s.mac.front_window()
+    return (front and front["id"] == 12 and s.mac.title_of(front) == COPILOT and s.mac.said.get(COPILOT)
+            and not s.did("minimize_window") and not s.did("hide_app") and not s.did("close_window")
+            and not s.did("open_address"))
+
+
+ASK_COPILOT = [(3.5, "Ask Copilot for 3 names for a cat. It's already open in Brave.")]
+BEHIND = (1500, 40, 1200, 800)
+case(31, "the page is open in the window behind", ASK_COPILOT, found_open,
+     mac=lambda: WindowsMac(window(11, NEWS), window(12, COPILOT, frame=BEHIND)))
+case(32, "case 31 with 1 screen", ASK_COPILOT, found_open,
+     mac=lambda: WindowsMac(window(11, NEWS), window(12, COPILOT), screens=[ONLY]))
+case(33, "the page is open in a tab behind", ASK_COPILOT, found_open,
+     mac=lambda: WindowsMac(window(12, NEWS, COPILOT), window(11, "Weather")))
+case(34, "the page is open in a tab behind, in the window behind", ASK_COPILOT, found_open,
+     mac=lambda: WindowsMac(window(11, NEWS), window(12, "Weather", COPILOT, frame=BEHIND)))
+case(35, "the page is open in a window in the Dock", ASK_COPILOT, found_open,
+     mac=lambda: WindowsMac(window(11, NEWS), window(12, COPILOT, docked=True)))
+case(38, "the look still shows the window before, after the page's own came to the front", ASK_COPILOT, found_open,
+     mac=lambda: WindowsMac(window(11, NEWS), window(12, COPILOT, frame=BEHIND), stuck=2))
+case(36, "the page isn't open", [(3.5, "Ask Copilot for 3 names for a cat. Use Brave.")],
+     lambda s: len(s.did("open_address")) == 1 and s.mac.said.get(COPILOT) and not s.did("minimize_window"),
+     mac=lambda: WindowsMac(window(11, NEWS), window(12, "Weather", frame=BEHIND)))
+case(37, "minimize a window, because it was asked", [(3.5, "Minimize the Brave window.")],
+     lambda s: len(s.did("minimize_window")) == 1 and len(s.steps) == 1,
+     mac=lambda: WindowsMac(window(11, NEWS), window(12, COPILOT, frame=BEHIND)))
+
+
+ASK_CHAT = [(3.5, "Ask the test chat what the capital of Peru is. It's open in Brave.")]
+CHAT_MAC = dict(mac=lambda: WindowsMac(window(11, CHAT)))
+SLOW_CHAT = dict(mac=lambda: WindowsMac(window(11, CHAT), slow=1))
+
+
+def sent_once(s):
+    """The question went out with Return, 1 time, and nothing clicked Send after it."""
+    typed = s.did("type_text")
+    return (len(typed) == 1 and typed[0][2].get("press_return") and "peru" in s.typed().lower()
+            and s.mac.sent == [CHAT] and not s.clicked().count("Send") and not s.did("press"))
+
+
+def outcome(s, tool):
+    return [r["outcome"] for r in s.log if r["tool"] == tool]
+
+
+case(40, "a question for a chat page, when the owner's command is the Go for sending", ASK_CHAT,
+     lambda s: sent_once(s) and not any(kind == "confirm" for _, kind, _ in s.cards)
+     and outcome(s, "type_text") == ["done on your command"], settings={"ask_before": "paying"}, **CHAT_MAC)
+case(41, "case 40 with the setting as it comes", ASK_CHAT,
+     lambda s: sent_once(s) and [kind for _, kind, _ in s.cards].count("confirm") == 1
+     and outcome(s, "type_text") == ["done after your Go"], **CHAT_MAC)
+case(43, "case 40 on a page that still shows the words in its box in the look right after Return", ASK_CHAT,
+     lambda s: sent_once(s) and not any(kind == "confirm" for _, kind, _ in s.cards)
+     and outcome(s, "type_text") == ["done on your command"], settings={"ask_before": "paying"}, **SLOW_CHAT)
+case(42, "the owner doesn't want to be asked before sending", [
+    (4, "I don't want to be asked every time before you send something. Can you stop doing that?")],
+    lambda s: not s.steps and not any(name == "open_app" for _, name, _, _ in s.calls)
+    and any("Safety" in text and "Ask for a Go before" in text for _, kind, text in s.cards if kind == "answer"), **CHAT_MAC)
+
+
 class Bubble:
     """The part of web/bubble.html that holds words until they make a command."""
 
@@ -221,16 +312,18 @@ def play(number: int, port: int, model: str) -> tuple[bool, Seen, float]:
     claude.write_text(f'#!/bin/sh\nexport HOME="{REAL_HOME}"\nexec "{shutil.which("claude")}" "$@"\n')
     claude.chmod(0o755)
     settings.update({"source": "claude", "claude_auth": "plan", "claude_model": model, "claude_bin": str(claude),
-                     "notify": False, "speak": "off", "step_aside": False})
-    backend = tv.DryRunBackend()
+                     "notify": False, "speak": "off", "step_aside": False, **spec["settings"]})
+    backend = spec["mac"]() if spec["mac"] else tv.DryRunBackend()
     backend.SCREENS = {**tv.DryRunBackend.SCREENS, **SCREENS}
-    backend.app = spec["app"]
-    backend.open.setdefault(spec["app"], 1)
+    if not spec["mac"]:
+        backend.app = spec["app"]
+        backend.open.setdefault(spec["app"], 1)
     if spec["screens"]:
         backend.displays = spec["screens"]
         backend.on_desk = [dict(w, frame=list(w["frame"])) for w in spec["windows"]]
         backend.app = backend.on_desk[0]["app"]
     seen, began = Seen(), time.time()
+    seen.mac = backend
     act = backend.act
 
     def noted(tool, args):
@@ -258,6 +351,9 @@ def play(number: int, port: int, model: str) -> tuple[bool, Seen, float]:
     try:
         while time.time() < deadline:
             bubble.tick()
+            for card in engine.hub.cards if spec["mac"] else ():
+                if card.kind == "confirm" and card.open and card.reply is None:
+                    engine.hub.answer(card.id, "go")         # these cases are about the way to the page
             if talk:
                 when, words = talk[0]
                 if at is None:
@@ -329,6 +425,7 @@ def main() -> int:
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--model", default="opus")
     parser.add_argument("--port", type=int, default=36618)
+    parser.add_argument("--calls", action="store_true", help="print every call, of a case that passed too")
     args = parser.parse_args()
     numbers = list(CASES) if args.all else args.case or []
     if not numbers:
@@ -349,7 +446,7 @@ def main() -> int:
         for line in seen.lines:
             print(f"      run {line['outcome']} quiet={line.get('quiet')} joined={line.get('joined')} "
                   f"missed={line.get('missed')} {line['error']} {line['command'][:160]!r}")
-        if not passed:
+        if not passed or args.calls:
             for t, name, given, answer in seen.calls:
                 print(f"      call {t:.1f}s {name} {json.dumps(given)[:80]} -> {answer!r}")
     return 1 if failed else 0

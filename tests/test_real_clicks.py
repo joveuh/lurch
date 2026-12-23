@@ -404,6 +404,8 @@ class WhatMacosSays(unittest.TestCase):
         ax.AXValueGetValue.side_effect = number_pair
         cf.CFStringCreateWithCString.side_effect = lambda _, name, encoding: new(name.decode())
         cf.CFStringGetCString.side_effect = words
+        cf.CFGetTypeID.side_effect = lambda value: isinstance(made[value - 1], str)
+        cf.CFStringGetTypeID.return_value = True
         with mock.patch("ctypes.CDLL", side_effect=lambda path: ax if "ApplicationServices" in path else cf):
             self.assertEqual(tv.on_top((140, 220)), BRAVE)
             self.assertEqual(tv.at_point(BRAVE, (140, 220)),

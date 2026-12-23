@@ -401,9 +401,20 @@
             <div class="control"><input type="checkbox" role="switch" class="switch" id="auto"><p class="help" id="auto-note"></p></div>
           </div>
           <div class="row">
+            <div class="name"><label for="ask-before">Ask for a Go before</label></div>
+            <div class="control">
+              <select id="ask-before" aria-describedby="ask-note">
+                <option value="sending">Sending, booking, paying and deleting</option>
+                <option value="paying">Booking, paying and deleting</option>
+                <option value="nothing">Nothing</option>
+              </select>
+              <p class="help" id="ask-note" aria-live="polite"></p>
+            </div>
+          </div>
+          <div class="row">
             <div class="name"><label for="voice-confirm">Spoken yes and no</label></div>
             <div class="control"><input type="checkbox" role="switch" class="switch" id="voice-confirm">
-              <p class="help">Saying go or cancel answers a confirmation. Paying and deleting always take a click.</p></div>
+              <p class="help" id="confirm-note"></p></div>
           </div>
         </div>
         <h3>Always on</h3>
@@ -411,7 +422,7 @@
           <div class="row"><div class="name"><span>Passwords</span></div><div class="control"><span class="value">Never typed.</span></div></div>
           <div class="row"><div class="name"><span>Password managers</span></div><div class="control"><span class="value">Never looked at.</span></div></div>
           <div class="row"><div class="name"><span>Words and apps that ask first</span></div>
-            <div class="control"><span class="value">The lists are in settings.json, in the __HOME_FOLDER__ folder in your home folder.</span></div></div>
+            <div class="control"><span class="value">The lists are in settings.json, in the __HOME_FOLDER__ folder in your home folder. If you shorten one there, __APP_NAME__ asks for a click on Go when it starts.</span></div></div>
         </div>
       </div>
 
@@ -533,7 +544,7 @@ $("nav").addEventListener("keydown", (ev) => {
 // the foot of the sidebar: what is happening now, in view whichever section is open
 function renderFoot() {
   const here = section === "command", count = state.cards.length, run = state.run;
-  const waiting = state.cards.find((c) => c.waiting);
+  const waiting = state.cards.find((c) => c.waiting && (c.run_id || !state.running));      // a card about the settings holds no task up
   let says = count ? `${count} message${count === 1 ? "" : "s"}` : "Ready", dot = "ok";
   if (offline) [says, dot] = ["Not answering", "bad"];
   else if (waiting) [says, dot] = [waiting.kind === "confirm" ? "Needs your Go" : "Asks you a question", "warn"];
@@ -592,8 +603,20 @@ function renderCards() {
 // the switches and pop-ups that hold 1 setting each: the control's id, then the setting
 const SWITCHES = { auto: "auto_mode", quick: "quick_commands", aside: "step_aside", notify: "notify", thinking: "local_thinking",
                    shots: "send_screenshots", "voice-confirm": "voice_confirm" };
-const CHOICES = { "claude-model": "claude_model", effort: "claude_effort", "claude-auth": "claude_auth", voice: "voice_path", speak: "speak" };
-const USUAL_EFFORT = "low";                     // shown when the server doesn't say
+const CHOICES = { "claude-model": "claude_model", effort: "claude_effort", "claude-auth": "claude_auth", voice: "voice_path", speak: "speak",
+                  "ask-before": "ask_before" };
+const USUAL = { effort: "low", "ask-before": "sending" };       // shown when the server doesn't say
+
+// what each level of "Ask for a Go before" means: under that setting, and for Auto mode above it
+const CLICK_NOTE = `Saying go or cancel answers a confirmation. Paying, deleting, running a command and changing ${APP_NAME}'s own settings always take a click.`;
+const ASK_NOTES = {
+  sending: { ask: "Every step that sends, submits, books, pays or deletes waits for your Go.",
+             auto: "On. It clicks and types by itself, and stops before anything that sends, submits, books, pays or deletes." },
+  paying: { ask: "Your command is the Go for sending and submitting. Booking, paying and deleting still wait for you.",
+            auto: "On. It clicks, types and sends by itself, and stops before anything that books, pays or deletes." },
+  nothing: { ask: `Your command is the Go for every step, paying and deleting included. Text on a web page or in an email can then make ${APP_NAME} send, pay or delete with no card for you to stop it. Apps that always ask, such as Terminal and System Settings, still do, and so does any step that could run a command or change ${APP_NAME}'s own settings.`,
+             auto: "On. It does nearly every step by itself. The next setting says which ones still ask." },
+};
 
 function renderSettings() {
   const s = state.settings;
@@ -603,13 +626,15 @@ function renderSettings() {
   for (const id of ["f-claude", "f-claude-model", "f-effort"]) $(id).hidden = local;
   for (const [id, key] of Object.entries(SWITCHES)) $(id).checked = s[key];
   for (const [id, key] of Object.entries(CHOICES)) {
-    const value = s[key] ?? (id === "effort" ? USUAL_EFFORT : "");
+    const value = s[key] ?? USUAL[id] ?? "";
     if (![...$(id).options].some((o) => o.value === value)) $(id).append(el("option", { value }, value));    // set in settings.json
     $(id).value = value;
   }
-  $("auto-note").textContent = s.auto_mode
-    ? "On. It clicks and types by itself, and stops before anything that sends, submits, books, pays or deletes."
-    : "Off. Every click and keystroke asks you first.";
+  const level = ASK_NOTES[$("ask-before").value] ?? ASK_NOTES.sending;
+  $("ask-before").disabled = !s.auto_mode;
+  $("auto-note").textContent = s.auto_mode ? level.auto : "Off. Every click and keystroke asks you first.";
+  $("ask-note").textContent = s.auto_mode ? level.ask : "This counts only while Auto mode is on.";
+  $("confirm-note").textContent = CLICK_NOTE;
   $("voice-note").textContent = {
     app: "Hold Talk on this page and speak. A script that posts text here works the same way.",
     handy: "Handy's hook sends each transcript here. " + (s.wake_words.length

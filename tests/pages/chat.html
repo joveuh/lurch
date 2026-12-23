@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Test Chat</title>
+<style>
+  body { margin: 0; font: 14px/1.3 system-ui, sans-serif; color: #111; background: #fff; }
+  h1, p, button { margin: 0; box-sizing: border-box; }
+  h1 { font-size: 24px; }
+  button, textarea { box-sizing: border-box; font: inherit; border: 1px solid #888; border-radius: 6px; }
+  textarea { padding: 8px; }
+</style>
+</head>
+<body>
+<script src="record.js"></script>
+<script>
+// A chat page: Return in its box sends the words, and so does its Send button. With ?pay=1 it sells something too.
+const box = el('textarea', { 'data-id': 'box', 'aria-label': 'Message Test Chat', box: [260, 400, 640, 60] })
+const list = el('div', { box: [260, 90, 640, 290] })
+function send() {
+  const said = box.value.trim()
+  if (!said) return
+  report({ type: 'sent', id: 'box', value: said })
+  list.append(el('p', { box: [0, list.children.length * 24, 640, 22], text: 'You said: ' + said }))
+  box.value = ''
+}
+box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send() } })
+document.body.append(
+  el('h1', { box: [260, 40, 600, 32], text: 'Test Chat' }),
+  list, box,
+  el('button', { 'data-id': 'send', box: [920, 410, 100, 40], text: 'Send', onclick: send }))
+if (new URLSearchParams(location.search).get('pay')) {
+  document.body.append(el('button', { 'data-id': 'order', box: [260, 500, 200, 40], text: 'Place order' }))
+}
+</script>
+</body>
+</html>
