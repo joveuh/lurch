@@ -431,7 +431,8 @@ extension SelfTest {
         actions.trash = { _ in "the self-test moves nothing" }
         actions.reveal = { _ in }
         actions.ask = { log.append("ask \($0.rawValue)") }
-        actions.openPage = { log.append($0.query ?? ""); return true }
+        // the part after the "?", cut out by hand: on macOS 15, URL.query gives nothing for an address without "//"
+        actions.openPage = { log.append($0.absoluteString.components(separatedBy: "?").last ?? ""); return true }
         actions.askForMicrophone = { done in log.append("ask microphone"); now.microphone = .on; done() }
         actions.reset = { permission, bundleID in DispatchQueue.main.sync { log.append("reset \(permission.rawValue) \(bundleID)") }; return nil }
         actions.copy = { log.append($0) }

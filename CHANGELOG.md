@@ -6,6 +6,26 @@ No version of Lurch has been released yet. The number in the code is 0.2.0. The 
 
 ### 2026-12-23
 
+- You can keep talking. A task said at the start of a long talk starts while you're still talking, because a long talk is now cut into pieces of 14 seconds at most. Before, the pieces were up to 25 seconds long.
+- Say "wait a minute" or "hold on" during a task and nothing happens until you speak again. With no task running, nothing starts.
+- Change your mind and the next step is decided again: "no wait, open Reminders" or "actually, don't".
+- While a Go waits, "wait, change the name first" turns it down and the model hears why. "Send it" and "go ahead and send it" count as a Go. A yes that began before the question came up doesn't.
+- A question you ask during a task gets its answer while the task goes on.
+- Talk that asks for nothing, such as a phone call or a word to someone in the room, shows no card.
+- Say "don't do anything yet, I'm thinking out loud", explain what you want, then say "okay, do it".
+- With 2 or more screens, Lurch can list the windows on all of them, bring one to the front, move one to another screen, and tell 2 windows of the same browser apart. After a screen is plugged in or out, it looks again before it clicks.
+- `runs.jsonl` records when the first step on the screen was done (`first_action` in `stages`), so a slow start can be told apart from a slow task.
+- Lurch remembers the conversation. Each command comes with a record of what you said, what Lurch did step by step, what it asked and answered, and which window was in front. "Do the same for the next person", "no, the other one" and "go on" after a stop work, and a fact you told it once still holds many commands later. Before, a command knew only the start of the last command and its answer, and only for 3 minutes, so you had to explain a task again.
+- "Forget that" and "new task" clear that memory. It also ends when you close the bubble with its X, quit Lurch or give no command for 2 hours. The setting is now called `memory_minutes`, in place of `follow_up_minutes`.
+- When you repeat a task or correct Lurch, it goes on with the task and tries the step that failed once more. Before, it asked its last question again.
+- What the screen shows now wins over what Lurch remembers doing. When a page was loaded again, a send failed or another list is open, "continue reaching out" sends the requests that the page shows as not sent, and each one still waits for your Go. Before, Lurch trusted its record, said that everyone had been contacted and did nothing. What you told it yourself, such as "I already sent requests to John and Jane", still holds.
+- "Open the second one" goes to the model. Before, Lurch looked for an app called "Second One".
+- "Write a message to Sam" and "write back that I agree" go to the model, which writes them. Before, Lurch typed "a message to Sam" into whatever field had the keyboard. "Write hello" still types hello.
+- A window that reaches past the edge of the screen is moved onto it when a click would land past the edge. Before, Lurch said something else was at that place, and the task stopped
+- A search box that finishes your words with a suggestion no longer stops a task: Claude presses delete once, which drops the suggestion, and then searches
+- A command that types into a named search box or then clicks a button, such as "type espresso in the search box and click the Search button", goes to Claude. Before, Lurch typed the whole sentence into whatever field had the cursor
+- The list of what is on the screen now says how much of the rest is above the window and how much is below it, and a scroll that moves nothing says that this is probably the end. Before, at the foot of a list Claude read the rows it had passed as rows still to come, and reported that the page wouldn't scroll.
+- The bubble shows a whole answer. A long one grows its card to about 12 lines, and the rest scrolls inside it. Before, an answer was cut after 240 characters and ended in " ...", with no way to read the rest in the bubble. A Go card for a long text now shows all of that text the same way. The app window shows it whole too
 - Lurch starts right away on a Mac that is slow to look up names. Before, its server looked up the name of its own address each time it started. On such a Mac that took 30 seconds, and the app gave up after 20.
 - The About window has a link to Lurch's page on GitHub.
 - Lurch clicks and scrolls inside web pages in Chrome, Brave, Edge and apps built on the same engine. It moves your mouse pointer there and clicks, and before a scroll it moves the pointer over the page. Before, it could read those pages, but its clicks and scrolls did nothing in them.

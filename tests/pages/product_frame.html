@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sponsored</title>
+<style>
+  body { margin: 0; font: 14px/1.3 system-ui, sans-serif; color: #111; background: #fff8e6; }
+  span, a, button { box-sizing: border-box; white-space: nowrap; overflow: hidden; }
+  a { color: #0a58ca; }
+  button { font: inherit; border: 1px solid #888; border-radius: 6px; background: #f3f3f3; }
+</style>
+</head>
+<body>
+<script src="record.js"></script>
+<script>
+document.body.append(
+  el('span', { box: [0, 4, 120, 18], text: 'Sponsored' }),
+  el('a', { href: '#ad', 'data-id': 'open-ad', box: [0, 26, 520, 24], text: 'Cascade Pump Espresso Maker',
+    onclick: (e) => { e.preventDefault(); window.parent.postMessage({ open: 'ad' }, '*') } }),
+  el('span', { box: [0, 56, 260, 20], text: '4.6 out of 5 stars (88 ratings)' }),
+  el('span', { box: [0, 82, 120, 24], text: '$279.00' }),
+  el('span', { box: [0, 110, 360, 20], text: '$9.99 delivery Wed, Dec 30' }),
+  el('button', { 'data-id': 'add-ad', box: [700, 50, 140, 34], text: 'Add to cart' }))
+</script>
+</body>
+</html>

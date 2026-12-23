@@ -156,7 +156,7 @@ class Base(unittest.TestCase):
                               "ollama_url": "http://127.0.0.1:9",   # nothing listens there
                               "local_model": {"source": "omlx", "id": "qwen-test"},
                               # most tests are about the model's path; the plain-command path has its own
-                              "quick_commands": False, "follow_up_minutes": 0,
+                              "quick_commands": False, "memory_minutes": 0,
                               # and so has going back to the app behind this app's own window
                               "step_aside": False,
                               # no test may start the real Handy on a Mac that has it: a toggle would record the mic
@@ -253,6 +253,13 @@ class StageTimeTests(Base):
         stages = line["stages"]
         self.assertGreaterEqual(stages["first_output"], 0.1)
         self.assertTrue(0 <= stages["process"] <= stages["first_output"] <= stages["total"], stages)
+        self.assertNotIn("first_action", stages)                  # a look is not a step on the screen
+
+        self.model.script = [call("open_app", name="Safari"), say("Safari is open.")]
+        self.engine.start("could you bring up my browser please", via="mic")
+        self.wait_done()
+        stages = self.run_lines()[-1]["stages"]
+        self.assertTrue(stages["first_output"] <= stages["first_action"] <= stages["total"], stages)
 
     def test_a_typed_command_has_no_speech_time(self):
         self.model.script = [say("Hello.")]
@@ -532,15 +539,14 @@ class LocalLoopTests(Base):
             self.engine.start("second")
         self.wait_done()
 
-    def test_long_answers_are_cut_with_the_rest_kept_behind_show_more(self):
+    def test_a_long_answer_reaches_the_card_whole(self):
         long = "This sentence is here to fill the card. " * 12
         self.model.script = [say(long)]
         self.engine.start("tell me a lot")
         self.wait_done()
         card = self.cards("answer")[0]
-        self.assertLessEqual(len(card["text"]), 245)
-        self.assertTrue(card["text"].endswith(" ..."))
-        self.assertEqual(card["more"], long.strip())
+        self.assertEqual(card["text"], long.strip())
+        self.assertIsNone(card["more"])
 
     def test_errors_become_one_error_card(self):
         self.model.script = [500]
@@ -621,7 +627,9 @@ FAKE_PEEKABOO = textwrap.dedent('''\
             "app": "launch quit switch list --json", "app launch": "--foreground --json" + N,
             "app switch": "--to --cycle --foreground --json" + N, "app list": "--json" + N,
             "window list": "--app --pid --json" + N, "window close": "--window-id --json" + N,
-            "window minimize": "--window-id --json" + N, "app hide": "--app --pid --json" + N}
+             "window minimize": "--window-id --json" + N, "window move": "--window-id --x --y --json" + N,
+             "app hide": "--app --pid --json" + N, "window focus": "--window-id --json" + N,
+             "window set-bounds": "--window-id --width --json" + N}
     if "--help" in args:
         if new:
             print("OPTIONS: " + HELP.get(" ".join(a for a in args if a != "--help"), ""))
@@ -1297,7 +1305,8 @@ class PageListTests(unittest.TestCase):
                 element("aside", "button", "Far right", x=1200, y=100)]
         text = tv.screen_text("Brave Browser", page, window=self.WINDOW)
         self.assertEqual(listed(text), ["in", "edge"])
-        self.assertEqual(text.splitlines()[-1], "... and 3 more outside what the window shows. Scroll to see them.")
+        self.assertEqual(text.splitlines()[-1], "... and 3 more outside what the window shows: 1 above, 1 below, "
+                                                "1 to the side. Scroll to see them.")
         self.assertEqual(listed(tv.screen_text("Brave Browser", page)), ["in", "edge", "below", "above", "aside"])
 
     def test_the_words_of_a_link_or_button_are_said_once(self):
@@ -1317,12 +1326,13 @@ class PageListTests(unittest.TestCase):
         self.assertEqual(got[:3], ["t0", "t1", "t2"])
         self.assertEqual(text.splitlines()[-1], "... and 54 more. Scroll, or name the app, to see others.")
         both = tv.screen_text("Brave Browser", page + [element("x", "button", "Below", y=2000)], window=self.WINDOW)
-        self.assertEqual(both.splitlines()[-1], "... and 55 more that aren't listed here. Scroll to see them.")
+        self.assertEqual(both.splitlines()[-1], "... and 55 more that aren't listed here (outside the window: 1 below). "
+                                                "Scroll to see them.")
 
     def test_a_page_with_everything_scrolled_away_says_so(self):
         text = tv.screen_text("Claude", [element("a", "button", "Lower", y=2000)], window=self.WINDOW)
         self.assertEqual(text.splitlines()[1:], ["No elements were listed.",
-                                                 "... and 1 more outside what the window shows. Scroll to see them."])
+                                                 "... and 1 more outside what the window shows: 1 below. Scroll to see them."])
 
 
 # a look at a sign-in page as Peekaboo 4.9.12 words it: bounds as an object, groups named after their kind
@@ -1400,7 +1410,7 @@ class PageTests(Base):
         shown = self.last_tool_results()[0]
         self.assertIn("e1  button  Continue as Sam", shown)
         self.assertNotIn("g0  group", shown)
-        self.assertEqual(shown.splitlines()[-1], "... and 1 more outside what the window shows. Scroll to see them.")
+        self.assertEqual(shown.splitlines()[-1], "... and 1 more outside what the window shows: 1 below. Scroll to see them.")
         self.assertEqual(self.clicks(), ["e1"])
         self.assertEqual(asked, [])
 

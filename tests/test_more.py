@@ -659,23 +659,6 @@ class LocalModelTests(Base):
         self.assertEqual(self.cards("error")[0]["text"],
                          "oMLX has no model called qwen-test. Pick one from the list in Settings.")
 
-    def test_a_follow_up_is_told_what_came_just_before(self):
-        self.settings.update({"follow_up_minutes": 3})
-        self.model.script = [say("The note says hello."), say("Made it bold.")]
-        self.engine.start("what does the note say")
-        self.wait_done()
-        self.engine.start("now make it bold")
-        self.wait_done()
-        first, second = self.model.requests[0]["messages"][1]["content"], self.model.requests[1]["messages"][1]["content"]
-        self.assertEqual(first, "what does the note say")
-        self.assertEqual(second, '(Just before this, the owner said: "what does the note say" and you answered: '
-                                 '"The note says hello.")\n\nnow make it bold')
-        self.engine.last_exchange["at"] -= 600                           # ten minutes on, it is a fresh start
-        self.model.script = [say("ok")]
-        self.engine.start("open the calendar and add lunch")
-        self.wait_done()
-        self.assertEqual(self.model.requests[2]["messages"][1]["content"], "open the calendar and add lunch")
-
 
 class OllamaTests(Base):
     """Ollama is spoken to on its own chat endpoint, which is where the context size can be set."""

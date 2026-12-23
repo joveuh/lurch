@@ -36,6 +36,7 @@ final class BubblePanel: NSPanel {
     var places = Places()
     var pointer = { NSEvent.mouseLocation }     // the self-test moves a pointer of its own,
     var toPage: ((NSEvent) -> Void)?            // and counts what would reach the page
+    var workArea = { NSScreen.main?.visibleFrame }     // of the screen the owner works on, which the self-test pins
     private(set) var position: BubblePosition
     private var press: Press?
     private var size = NSSize(width: 200, height: 100)
@@ -70,7 +71,7 @@ final class BubblePanel: NSPanel {
     /// Gives the window this size (or keeps the one it has) and puts it where it belongs.
     func place(_ newSize: NSSize? = nil) {
         size = newSize ?? size
-        guard let main = NSScreen.main?.visibleFrame else { return }
+        guard let main = workArea() else { return }
         let screens = NSScreen.screens.map { BubblePosition.Screen(whole: $0.frame, usable: $0.visibleFrame) }
         var wanted = position.frame(for: size, screens: screens, main: main)
         if aside {          // it stays on the screen: macOS can suspend a hidden page, and its microphone with it

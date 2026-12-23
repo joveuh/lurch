@@ -27,7 +27,7 @@ jobs:
         with:
           node-version: "26"
 
-      - name: Install the simulated browser that 9 of the tests use
+      - name: Install the simulated browser that the web page tests use
         run: npm install --prefix "$RUNNER_TEMP/webtest" jsdom@31.3.0 react@19.3.0 react-dom@19.3.0 esbuild@0.25.12
 
       - name: Run the tests

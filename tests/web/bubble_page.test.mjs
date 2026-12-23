@@ -26,6 +26,7 @@ const NEWS = 100                 // ms: and every state the page waits for reach
 const HOLD = { talking: 900, unfinished: 700 }      // ms: shorter than the page's own, so the test doesn't sit and wait
 const sent = []                  // the commands the page sent, in order
 let heard = 0                    // how many recordings have come back as words
+const switched = []             // every "microphone on" and "off" the page sent, in order
 dom = await JSDOM.fromURL(base + '/bubble', {
   runScripts: 'dangerously',
   pretendToBeVisual: true,
@@ -34,6 +35,7 @@ dom = await JSDOM.fromURL(base + '/bubble', {
       if (String(url).includes('/voice/state') && !window.__released) await held      // "Connecting" until the first answer
       if (String(url).includes('/voice/listening') && opts.body.includes('false')) await new Promise((r) => setTimeout(r, LATE))
       if (String(url).endsWith('/voice/command')) sent.push(JSON.parse(opts.body))
+      if (String(url).endsWith('/voice/listening')) switched.push(JSON.parse(opts.body))
       const answer = await fetch(new URL(url, base), opts)
       if (String(url).endsWith('/voice/words')) heard += 1
       if (String(url).includes('since=')) await new Promise((r) => setTimeout(r, NEWS))
@@ -505,6 +507,11 @@ await plain.window.lurchHotkey()
 await waitFor('the refusal there', () => plain.window.document.querySelector('#label').textContent === 'Microphone is off. Allow it for Lurch.')
 assert.equal(plain.window.document.querySelector('#setup').hidden, true)
 plain.window.close()
+
+// The X ends the conversation along with the listening, and nothing else does: "go on" after a stop needs the memory.
+assert.ok(switched.some((m) => m.on === false && m.closed === true), 'the X never told the server that the bubble was closed')
+assert.ok(switched.some((m) => m.on === false && m.closed === false), 'every "microphone off" ended the conversation')
+assert.ok(switched.every((m) => m.on === false || m.closed === false), 'a "microphone on" ended the conversation')
 
 console.log('bubble page: all checks passed')
 dom.window.close()

@@ -21,7 +21,7 @@ To change the file by hand, quit Lurch first, save the file, then open Lurch aga
 | `local_context` | Tokens of context asked of Ollama | 16384 | File |
 | `omlx_url`, `ollama_url` | Where the model servers are | this Mac, ports 8000 and 11434 | File |
 | `omlx_key` | The API key of your oMLX server, if it has one | empty | File |
-| `follow_up_minutes` | How long a new command is told what the last one was | 3 | File |
+| `memory_minutes` | How many minutes without a command end the conversation that a new command builds on. 0 turns the memory off | 120 | File |
 
 ## Voice
 
@@ -65,7 +65,6 @@ A list in the file replaces the whole built-in list. Copy the built-in one from 
 | `step_aside` | A command given in the settings window goes to the app behind it | on | Window |
 | `notify` | A macOS notification when a question waits for you | on | Window |
 | `auto_look` | Looks at the screen again after each step | on | File |
-| `answer_chars` | The length at which an answer folds | 240 | File |
 | `peekaboo_bin`, `claude_bin`, `handy_bin`, `say_bin` | Where those programs are | their names | File |
 | `peekaboo_capture_engine` | How Peekaboo takes a picture. `auto` lets Peekaboo choose | empty | File |
 | `allowed_origins` | Web pages on this Mac that may ask for the token. [How to allow one](../README.md#let-a-web-page-use-lurch) | none | File |

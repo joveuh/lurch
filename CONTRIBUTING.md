@@ -40,7 +40,7 @@ Run 1 file at a time while you work:
 python3 -m unittest discover -s tests -p test_bubble.py
 ```
 
-Run them all before you open a pull request. It takes about 6 minutes:
+Run them all before you open a pull request. It takes about 8 minutes:
 
 ```bash
 python3 -m unittest discover -s tests
@@ -48,12 +48,31 @@ python3 -m unittest discover -s tests
 
 The tests make their own empty home folder and never open yours.
 
-9 checks run the web pages in a simulated browser. They are skipped unless you have Node.js and name a folder that holds 4 packages. GitHub's Mac uses Node.js 26 and these versions:
+Some tests run Lurch's web pages in a simulated browser. They are skipped unless you have Node.js and name a folder that holds 4 packages. GitHub's Mac uses Node.js 26 and these versions:
 
 ```bash
 mkdir -p ~/lurch-webtest
 npm install --prefix ~/lurch-webtest jsdom@31.3.0 react@19.3.0 react-dom@19.3.0 esbuild@0.25.12
 LURCH_WEBTEST=~/lurch-webtest python3 -m unittest discover -s tests
+```
+
+## Try whole tasks in web pages
+
+`tests/whole_tasks.py` gives Claude commands of several steps on 2 sample sites in `tests/pages`, a shop and a list of people to reach out to, and judges each run by what the pages got. It uses your Claude plan, so the other tests leave it out. On the pretend screen it touches nothing:
+
+```bash
+python3 tests/whole_tasks.py --rehearse --packages ~/lurch-webtest
+```
+
+Without `--rehearse --packages ~/lurch-webtest` it runs once in a real Brave window. Start that from a terminal that has Screen Recording and Accessibility. It opens a window of its own, works only while one of its pages is in front, closes the window at the end, and puts your clipboard and mouse pointer back.
+
+## Try whole conversations
+
+2 programs talk with the real Claude on the pretend screen, and check what it did. `tests/talk_bench.py` plays an owner who keeps talking, interrupts, asks for time or has 2 screens. `tools/memory_check.py` gives commands that only make sense with the ones before them. Both use your Claude plan and touch nothing:
+
+```bash
+python3 tests/talk_bench.py --all
+python3 tools/memory_check.py
 ```
 
 ## Build the Mac app and test it

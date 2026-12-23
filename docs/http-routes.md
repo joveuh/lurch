@@ -14,12 +14,12 @@ A route marked "token" needs the `X-Lurch-Token` header. The token is in `~/.lur
 | `GET /voice/models` | The models oMLX and Ollama serve | token |
 | `GET /voice/speech-models` | The speech models Handy knows | token |
 | `GET /voice/stats`, `/voice/saved`, `/voice/activity` | The tables on the page | token |
-| `POST /voice/command` | A typed command | token |
+| `POST /voice/command` | A command, typed or spoken. A spoken one can say in `spoken_ago` how many ms ago it began | token |
 | `POST /voice/speech` | A recording to turn into words and run as a command | token |
-| `POST /voice/words` | A recording to turn into words only. The bubble joins the parts of a sentence and sends the command itself | token |
+| `POST /voice/words` | A recording to turn into words only. The bubble joins the parts of a sentence and sends the command itself. `X-Lurch-Spoken-Ago` says how many ms ago the part began. The answer says whether the sentence is over (`unfinished`), already holds a finished one (`whole`), should go at once (`now`), or waits because you said "hold on" (`waits`) | token |
 | `POST /voice/audio` | A recording for the model itself | token |
 | `POST /voice/transcript` | Words from Handy | token |
-| `POST /voice/listening`, `/voice/handy/listen` | Starts or stops listening | token |
+| `POST /voice/listening`, `/voice/handy/listen` | Starts or stops listening. `{"on": false, "closed": true}` to the first also ends the conversation Lurch remembers | token |
 | `POST /voice/ask` | A question answered without the screen | token |
 | `POST /voice/stop`, `/voice/quit` | Stops the task, or the server | token |
 | `POST /voice/cards/<id>/answer`, `/voice/cards/<id>/dismiss` | Answers or closes a card | token |
@@ -33,7 +33,7 @@ The Mac app makes a new key each time it starts and gives it to the server it st
 
 ## Give another agent the screen
 
-Any agent that speaks MCP can use Lurch's 10 screen tools, behind the same safety checks. With Lurch open, run this from the repository's folder:
+Any agent that speaks MCP can use Lurch's screen tools (14, and 2 more when the Mac has 2 or more screens), behind the same safety checks. With Lurch open, run this from the repository's folder:
 
 ```bash
 claude mcp add lurch-screen -- python3 "$PWD/lurch.py" mcp

@@ -150,6 +150,15 @@ class Commands(Close):
         self.assertEqual({t["name"] for t in tv.TOOLS} & {"minimize_window", "hide_app"},
                          {"minimize_window", "hide_app"})
 
+    def test_write_a_message_says_what_to_do_and_not_what_to_type(self):
+        for text in ("write a message to Sam", "Write a short, polite reply to Lena.", "write back that I agree",
+                     "write to Sam", "write the email for me"):
+            self.assertIsNone(tv.parse_quick(text), text)
+            self.assertEqual((tv.typed_text(text), tv.shown_command(text)), ("", text))
+        for text in ("write hello", "type a message to Sam", "write the quick brown fox"):
+            self.assertEqual(tv.parse_quick(text)["steps"][0][0], "type_text", text)
+            self.assertIn("characters)", tv.shown_command(text))
+
 
 class Peekaboo(WindowStandIn):
     """The real backend against the stand-in of the tests for closing a window."""

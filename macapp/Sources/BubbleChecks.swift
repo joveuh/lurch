@@ -51,6 +51,7 @@ enum BubbleChecks {
         func launch() -> BubblePanel {
             let panel = BubblePanel(position: BubblePosition(folder: folder))
             panel.pointer = { mouse }
+            panel.workArea = { area }           // the owner may go on to another screen while this runs
             panel.places = BubblePanel.Places(page: [               // the text line, as the page describes it
                 "shapes": [[12, 12, 300, 48]], "controls": [[240, 19, 34, 34], [276, 22, 28, 28]],
                 "fields": [[30, 26, 202, 20]]])

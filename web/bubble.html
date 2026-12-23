@@ -65,7 +65,11 @@
           font-size: 14px; border-left: 4px solid var(--blue-deep); }
   .card.confirm, .card.question { background: var(--warn-wash); border-left-color: #b8860b; }
   .card.error { background: var(--bad-wash); border-left-color: var(--bad); }
-  .card .text { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 22px; }
+  /* a long message is all there: the card grows to about 12 lines, and the rest scrolls inside it */
+  .card .text { white-space: pre-wrap; overflow-wrap: anywhere; margin-right: 20px; padding-right: 4px;
+                max-height: 16.2em; overflow-y: auto; overscroll-behavior: contain; }
+  .card .text::-webkit-scrollbar { width: 6px; }          /* drawn all the time, so it is seen that there is more */
+  .card .text::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, .25); border-radius: 3px; }
   .card .x { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; padding: 0; border: none; border-radius: 50%; background: transparent; color: var(--mute); cursor: pointer; display: grid; place-items: center; }
   .card .x:hover { background: rgba(0, 0, 0, .06); color: var(--ink); }
   .card .acts { display: flex; gap: 8px; margin-top: 10px; }
@@ -139,9 +143,12 @@ function view() {
   if (state.running) {
     if (state.listening && (speaking || waiting?.kind === "question")) return { mode: "listening", label: "Listening", stop: true };
     if (waiting) return { mode: "waiting", label: waiting.kind === "confirm" ? "Waiting for your Go" : "Waiting for your answer", stop: true };
+    if (state.run && state.run.pill) return { mode: "listening", label: state.run.pill, stop: true };   // it waits for words
     const title = state.run && state.run.title;
     return title ? { mode: "titled", label: title, stop: true } : { mode: "working", label: "Working", stop: true };
   }
+  // what was just said is being turned into words: the pill says so at once
+  if (state.listening && pieces && !speaking) return { mode: "working", label: "Working", stop: true };
   if (state.listening) return { mode: "listening", label: "Listening", stop: true };
   return { mode: "idle", label: "Control computer", stop: false };
 }
@@ -167,11 +174,12 @@ function renderCards() {
   const cards = shownCards();
   const typing = document.activeElement && box.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
   if (typing && cards.some((c) => c.waiting && c.kind === "question")) return;     // don't rebuild a card while an answer is being typed
+  const read = new Map([...box.querySelectorAll(".card .text")].map((n) => [n.parentElement.dataset.id, n.scrollTop]));
   box.replaceChildren();
   for (const card of cards) {
     const offer = app && card.setup;                       // a missing permission: a button takes the menu's place
-    const node = el("div", { class: "card " + card.kind },
-      el("div", { class: "text" }, offer ? card.setup : card.text),
+    const node = el("div", { class: "card " + card.kind, "data-id": card.id },
+      el("div", { class: "text" }, offer ? card.setup : card.more || card.text),
       el("button", { class: "x", type: "button", "aria-label": "Close this message",
                      onclick: () => api("POST", `/voice/cards/${card.id}/dismiss`, {}) }, $("hide").firstElementChild.cloneNode(true)));
     if (offer) node.append(el("div", { class: "acts" }, el("button", { type: "button", onclick: openSetup }, "Set Up Permissions…")));
@@ -195,6 +203,9 @@ function renderCards() {
       node.append(el("div", { class: "acts" }, input, el("button", { type: "button", class: "primary", onclick: send }, "Answer")));
     }
     box.append(node);
+    const words = node.firstElementChild;                  // a redraw keeps the place the owner had scrolled to
+    words.classList.toggle("long", words.scrollHeight > words.clientHeight);
+    words.scrollTop = read.get(card.id) || 0;
   }
 }
 
@@ -237,7 +248,7 @@ function tellWindow() {
     visible, width: Math.ceil(box.width) + 24, height: Math.ceil(box.height) + 24,
     aside: Boolean(state && state.bubble_aside),           // a mouse click is on its way to something under the bubble
     keys: visible && ($("bubble").dataset.mode === "idle" || asked),       // the text line and a question's answer are typed
-    shapes: places(".mark, .pill, .line, .card"), controls: places("button, input:not(:placeholder-shown)"),
+    shapes: places(".mark, .pill, .line, .card"), controls: places("button, input:not(:placeholder-shown), .card .text.long"),
     fields: places("input:placeholder-shown") });
 }
 addEventListener("scroll", tellWindow);
@@ -266,69 +277,104 @@ function encodeWav(chunks, fromRate, toRate = 16000) {
   return buffer;
 }
 
-// Cuts a stream of audio chunks into pieces: a piece ends after half a second of quiet, or at 25 seconds. A pause in the
-// middle of a sentence cuts it too, and weigh() below puts it together again. A piece with less than `shortest()`
-// seconds of sound is a knock or a click, and is left out.
+// Cuts a stream of audio chunks into pieces: a piece ends at a short quiet, and the longer it already is, the shorter
+// the quiet that ends it, so that a task said at the start of a long talk doesn't wait for its end. A pause in the
+// middle of a sentence cuts it too, and weigh() below puts it together again. A piece that reaches 14 seconds is cut
+// at the quietest chunk of its last 2.5, so that no word is cut in half, and what came after begins the next piece.
+// A piece with less than `shortest()` seconds of sound is a knock or a click, and is left out.
 function sentenceCutter(rate, onSentence, onSpeaking, shortest = () => 0.35) {
-  const quietEnd = 0.5, longest = 25;
-  let floor = 0.004, current = null, quiet = 0, voiced = 0, recent = [];
+  const longest = 14, look = 2.5;
+  const quietEnd = (length) => length <= 5 ? 0.5 : length <= 9 ? 0.35 : 0.22;
+  const seconds = (parts) => parts.reduce((n, p) => n + p.chunk.length, 0) / rate;
+  const give = (parts) => {
+    if (seconds(parts.filter((p) => p.loud)) >= shortest()) onSentence(parts.map((p) => p.chunk), parts[0].began);
+  };
+  let floor = 0.004, current = null, quiet = 0, recent = [];
   return (chunk) => {
     let sum = 0;
     for (let i = 0; i < chunk.length; i++) sum += chunk[i] * chunk[i];
-    const rms = Math.sqrt(sum / chunk.length), seconds = chunk.length / rate;
+    const rms = Math.sqrt(sum / chunk.length);
     const loud = rms > Math.max(0.012, floor * 3);
     if (!loud) floor = floor * 0.95 + rms * 0.05;
-    if (loud && !current) { current = [...recent]; quiet = 0; voiced = 0; onSpeaking(true); }
-    recent.push(chunk); if (recent.length > 3) recent.shift();
+    const part = { chunk, loud, rms, began: Date.now() - 1000 * chunk.length / rate };
+    if (loud && !current) { current = [...recent]; quiet = 0; onSpeaking(true); }
+    recent.push(part); if (recent.length > 3) recent.shift();
     if (!current) return;
-    current.push(chunk);
-    if (loud) { quiet = 0; voiced += seconds; } else quiet += seconds;
-    const length = current.reduce((n, c) => n + c.length, 0) / rate;
-    if (quiet >= quietEnd || length >= longest) {
-      const done = current, heard = voiced;
+    current.push(part);
+    quiet = loud ? 0 : quiet + chunk.length / rate;
+    const length = seconds(current);
+    if (quiet >= quietEnd(length)) {
+      const done = current;
       current = null; recent = [];
-      if (heard >= shortest()) onSentence(done);
+      give(done);
       onSpeaking(false);
+    } else if (length >= longest) {
+      let cut = current.length - 1;
+      for (let i = cut; i >= 0 && seconds(current.slice(i)) <= look; i--) if (current[i].rms < current[cut].rms) cut = i;
+      const done = current.slice(0, cut + 1);
+      current = current.slice(cut + 1);
+      give(done);
+      if (!current.length) { current = null; recent = []; onSpeaking(false); }
     }
   };
 }
 
 // ---- from pieces to a command. The words of each piece are held until the owner is done: a whole sentence goes out as soon
-// as it's quiet, and one that stops in the middle ("open", "and then") waits for the rest.
-const HOLD = window.lurchHold || { talking: 2500, unfinished: 3500 };        // ms, the longest that held words wait
-const NOTHING = { text: "", unfinished: false, seconds: 0 };
-let held = NOTHING, holdTimer = 0, hearing = Promise.resolve(), pieces = 0, listenings = 0;
+// as it's quiet, and one that stops in the middle ("open", "and then") waits for the rest. While the owner talks on, a
+// whole sentence waits HOLD.talking from when it first was whole, however many pieces follow, and words that began
+// HOLD.oldest ago wait for nothing more: a task said early in a long talk starts while the talk goes on.
+const HOLD = window.lurchHold || { talking: 2500, unfinished: 3500, oldest: 8000 };   // ms, the longest words wait
+const NOTHING = { text: "", unfinished: false, waits: false, seconds: 0, began: 0, due: 0 };
+let held = NOTHING, holdTimer = 0, hearing = Promise.resolve(), pieces = 0, listenings = 0, sends = 0;
 
-function sendSentence(chunks, rate) {
+function sendSentence(chunks, rate, began = Date.now()) {
   const body = encodeWav(chunks, rate), mine = listenings;
   pieces += 1;
-  clearTimeout(holdTimer);
-  hearing = hearing.then(() => hear(body, mine)).catch(() => { /* the next state read says whether the server is there */ })
-    .then(() => { pieces -= 1; weigh(); });
+  weigh();                                                  // a whole sentence keeps its time limit meanwhile
+  hearing = hearing.then(() => hear(body, mine, began)).catch(() => { /* the next state read says whether the server is there */ })
+    .then(() => {
+      pieces -= 1;
+      const sent = sends;
+      weigh();
+      if (sends === sent && state) render();
+    });
   return hearing;
 }
 
-async function hear(body, mine) {
+async function hear(body, mine, began) {
+  const before = held.text, sent = sends;
   const res = await fetch("/voice/words", { method: "POST", body, headers: {
-    "X-Lurch-Token": TOKEN, "Content-Type": "audio/wav", "X-Lurch-Before": encodeURIComponent(held.text) } });
+    "X-Lurch-Token": TOKEN, "Content-Type": "audio/wav", "X-Lurch-Before": encodeURIComponent(before),
+    "X-Lurch-Spoken-Ago": String(Date.now() - began) } });
   const out = await res.json();
   if (!out.heard || mine !== listenings) return;                             // nothing was said, or the owner stopped
-  held = { text: out.heard, unfinished: out.unfinished, seconds: held.seconds + out.seconds };
-  if (out.now) sendHeld();                                                   // a stop, or the answer to a waiting Go
+  // the words these were joined to may have gone out meanwhile: then only the new ones are left
+  const text = before && sends !== sent && !out.now ? out.heard.slice(before.length).trim() : out.heard;
+  if (!text) return;
+  const kept = out.now ? NOTHING : held, first = kept.began || began;
+  const whole = !out.unfinished || out.whole;               // there is a finished sentence in what is held
+  const due = Math.min(Date.now() + HOLD.talking, first + (HOLD.oldest || Infinity));
+  held = { text, unfinished: out.unfinished, waits: Boolean(out.waits), seconds: kept.seconds + out.seconds,
+           began: first, due: out.waits ? 0 : kept.due || (whole ? due : 0) };
+  if (out.now) sendHeld();                                  // a stop, "wait", or the answer to a waiting Go
 }
 
 function weigh() {
   clearTimeout(holdTimer);
-  if (!held.text || pieces) return;                                          // more words are being worked out
-  if (!held.unfinished && !speaking) return sendHeld();
-  if (held.unfinished && speaking) return;                                   // the rest is being said right now
-  holdTimer = setTimeout(sendHeld, held.unfinished ? HOLD.unfinished : HOLD.talking);
+  if (!held.text || held.waits) return;                     // after "hold on" the words wait as long as the owner does
+  const quiet = !pieces && !speaking;
+  if (quiet && !held.unfinished) return sendHeld();
+  const wait = Math.min(held.due ? held.due - Date.now() : Infinity, quiet ? HOLD.unfinished : Infinity);
+  if (wait < Infinity) holdTimer = setTimeout(sendHeld, Math.max(0, wait));
 }
 
 function sendHeld() {
-  const { text, seconds } = held;
+  const { text, seconds, began } = held;
+  clearTimeout(holdTimer);
   held = NOTHING;
-  api("POST", "/voice/command", { text, via: "mic", speech_seconds: seconds }).catch(() => {});
+  sends += 1;
+  api("POST", "/voice/command", { text, via: "mic", speech_seconds: seconds, spoken_ago: Date.now() - began })
+    .then(() => api("GET", "/voice/state")).then(take).catch(() => {});
 }
 
 function setSpeaking(on) {
@@ -347,8 +393,15 @@ async function realMic(onSentence, onSpeaking) {
   const source = ctx.createMediaStreamSource(stream);
   const node = ctx.createScriptProcessor(4096, 1, 1);
   // while a task runs, a short "stop", "go" or "no" has to get through
-  const cut = sentenceCutter(ctx.sampleRate, (chunks) => onSentence(chunks, ctx.sampleRate), onSpeaking,
+  const cut = sentenceCutter(ctx.sampleRate, (chunks, began) => onSentence(chunks, ctx.sampleRate, began), onSpeaking,
                              () => state && state.running ? 0.2 : 0.35);
+  // the Mac slept, or the microphone was unplugged or swapped: open it again
+  ctx.onstatechange = () => { if (ctx.state === "suspended" || ctx.state === "interrupted") ctx.resume(); };
+  for (const t of stream.getTracks()) t.addEventListener("ended", () => {
+    if (!capture) return;
+    capture(); capture = null; speaking = false;
+    followListening();
+  });
   node.onaudioprocess = (e) => cut(new Float32Array(e.inputBuffer.getChannelData(0)));
   source.connect(node); node.connect(ctx.destination);
   return () => { node.disconnect(); source.disconnect(); for (const t of stream.getTracks()) t.stop(); ctx.close(); };
@@ -405,10 +458,10 @@ function take(next) {
 // right after it, and end that listening.
 let asking = Promise.resolve(), asks = 0;
 let wanted = null;               // what the owner asked for last, until the state it led to is here
-function askListening(on) {
+function askListening(on, closed = false) {
   const mine = ++asks;
   wanted = on;
-  const answer = asking.then(() => api("POST", "/voice/listening", { on })).then(() => api("GET", "/voice/state")).then(take)
+  const answer = asking.then(() => api("POST", "/voice/listening", { on, closed })).then(() => api("GET", "/voice/state")).then(take)
     .finally(() => { if (mine === asks) wanted = null; });
   asking = answer.catch(() => {});
   return answer;
@@ -441,7 +494,7 @@ async function closeBubble() {
   if (state) state.listening = false;                      // the idle line, if the bubble opens again before the server answers
   document.activeElement?.blur();
   render();
-  askListening(false).catch(() => {});
+  askListening(false, true).catch(() => {});                // closed with the X: the conversation ends too
   for (const c of state ? state.cards : []) if (!c.waiting) api("POST", `/voice/cards/${c.id}/dismiss`, {}).catch(() => {});
 }
 $("setup").addEventListener("click", openSetup);

@@ -43,7 +43,7 @@ class JoinTests(Base):
         self.wait_done()
         self.assertNotIn(said, all_text(self.model.requests[0]))
         self.assertIn(said, all_text(self.model.requests[1]))                # joined before the next request
-        self.assertIn("go on from the current screen", all_text(self.model.requests[1]))
+        self.assertIn("A correction: follow it at once", all_text(self.model.requests[1]))
         line = self.run_lines()[-1]
         self.assertEqual((line["joined"], line["missed"], line["outcome"], line["via"]), (1, 0, "done", "mic"))
 
@@ -80,10 +80,10 @@ class JoinTests(Base):
         self.hub.run = run
         run.add_note("under 40 dollars")
         result = self.engine.tools.execute(run, "see", {})
-        self.assertIn('The owner spoke again while you were working: "under 40 dollars"', result["text"])
+        self.assertIn('The owner went on talking: "under 40 dollars"', result["text"])
         self.assertIn("Frontmost app", result["text"])
         self.assertEqual((run.joined, run.heard), (1, 1))
-        self.assertNotIn("spoke again", self.engine.tools.execute(run, "see", {})["text"])   # said once
+        self.assertNotIn("went on talking", self.engine.tools.execute(run, "see", {})["text"])   # said once
 
     def test_a_sentence_that_comes_too_late_for_a_task_is_the_next_command(self):
         # on 2026-12-22 the owner spoke while Claude was already writing its answer, and the sentence was lost
@@ -409,8 +409,7 @@ class MessageTests(Base):
         self.assertEqual(cards[-1]["id"], again.id)                           # the new one, with its new time
         self.assertFalse(first.open)
 
-    def test_2_answers_cut_to_the_same_words_both_stay(self):
-        self.settings.update({"answer_chars": 200})
+    def test_2_long_answers_that_differ_at_the_end_both_stay(self):
         start = "word " * 60
         self.hub.add_card("answer", start + "one")
         self.hub.add_card("answer", start + "two")
@@ -526,6 +525,7 @@ class HearingTests(Base):
         self.wait_for(lambda: self.hub.waiting_confirm(self.hub.run))
         self.assertIn("joined", self.engine.start("change the title to Friday first", via="mic"))
         self.assertTrue(self.hub.waiting_confirm(self.hub.run))                         # still waiting for a Go
+        time.sleep(0.45)                                    # a yes said before the card could be read isn't one
         self.assertTrue(self.hear("go")["now"])
         self.engine.start("go", via="mic")
         self.wait_done()

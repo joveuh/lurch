@@ -1,5 +1,7 @@
 # Lurch
 
+[![Tests](https://github.com/joveuh/lurch/actions/workflows/tests.yml/badge.svg)](https://github.com/joveuh/lurch/actions/workflows/tests.yml)
+
 Lurch is a free Mac app that does what you say: you speak or type a task, and an AI model reads the screen and does the clicking and typing. Steps that send, pay, delete or submit wait until you click Go.
 
 <p align="center">
@@ -17,6 +19,7 @@ It can:
 - Work in a web page: it lists the page's buttons, links and fields and presses them, in Chrome, Brave, Edge and Arc and in apps built on the same engine, such as Claude, Slack and VS Code. Those apps list nothing inside a page until a program asks, so Lurch asks the app in front before each look. They also let no program press what is on that list, so Lurch moves your mouse pointer there and clicks. Leave the mouse alone while it does.
 - Do a task with several steps, such as "open Notes, make a new note and type my shopping list".
 - Take another sentence while it works, such as "make it bold".
+- Remember the conversation, so "do the same for the next person" or "go on" makes sense.
 - Run a plain command such as "open Safari" or "go to example.com" with no AI model at all.
 - Work with a model on your own Mac, or with Claude.
 
@@ -147,11 +150,18 @@ python3 lurch.py bench --all
 
 **By voice:** press **Control + Option + Space** and talk. When you stop talking, Lurch starts. You can pause in the middle: after "open the", it waits a few seconds for the rest. It goes on listening, so your next sentence joins the task, and when it asks you something, you say the answer. Press the keys again to stop listening. You can change the keys in the settings, under General.
 
+- While it works, keep talking. Add to the task, change your mind ("no wait, open Reminders"), or ask a question, and it answers while it goes on.
+- Say "wait a minute" and it does nothing until you speak again, such as "okay, go on". Say "don't do anything yet, I'm thinking out loud", explain what you want, then say "okay, do it".
+- Talk that isn't meant for Lurch, such as a phone call, does nothing. The model decides that from your words, so it can get it wrong.
+- With more than 1 screen, you can say "on my other screen" or "move this window to my other screen".
 - To stop a task, say "stop" or click the round black button. The X only hides the bubble and turns the microphone off, and the task goes on.
-- When a step waits for you, click **Go** or **No** in the bubble. You can say "go" or "no" for steps that don't pay or delete.
+- When a step waits for you, click **Go** or **No** in the bubble. You can say "go", "send it" or "no" for steps that don't pay or delete, or turn a step down with a reason: "wait, change the name first".
+- Each command builds on the ones before it: what you said, what Lurch did and what it answered. So you can say "open the second one", "no, the other one" or "do the same for the next person", tell it something once, or stop a task and say "go on" later.
+- What the screen shows now wins over what Lurch remembers doing. If a page shows that a request wasn't sent, Lurch sends it again, and that still waits for your Go. What you told Lurch yourself still holds.
+- To start over, say "forget that" or "new task". You can go straight on, as in "new task: open my calendar". The memory also ends when you close the bubble with its X, when you quit Lurch, or after 2 hours without a command.
 - After a task works, say "save that as standup". "Run standup" does it again with no model.
 
-These run at once, with no model: "open Safari", "open Chrome", "show me Brave", "minimize the Claude window", "hide Notes", "close the settings window", "scroll down", "press escape", "type hello" and "click New Note". When speech to text spells an open app's name its own way ("clawed" for Claude), Lurch still shows, minimizes or hides it. "Minimize it" and "hide this" mean the window in front. Closing a window needs the exact name.
+These run at once, with no model: "open Safari", "open Chrome", "show me Brave", "minimize the Claude window", "hide Notes", "close the settings window", "scroll down", "press escape", "type hello" and "click New Note". A "type" command that names a search, text or address box, or says to click a button or link after the text, goes to the model. When speech to text spells an open app's name its own way ("clawed" for Claude), Lurch still shows, minimizes or hides it. "Minimize it" and "hide this" mean the window in front. Closing a window needs the exact name.
 
 [docs/commands.md](docs/commands.md) lists the Terminal commands, and says how to give tasks through Handy from any app.
 
@@ -185,8 +195,10 @@ What leaves your Mac depends on the model:
 | An Ollama model whose name ends in `cloud` | Your words, the screen list and pictures | Ollama |
 | Claude | Your words, the screen list and pictures | Anthropic |
 
-- **Your words** are the task and, if you gave another one in the last 3 minutes, that task and its answer.
+- **Your words** are the task and a record of the conversation before it: your earlier commands, the steps Lurch took, the text a model typed for you, the names of the windows and the answers. The record is at most 12,000 characters, about 3,000 tokens. Of a plain "type ..." command it holds only how long the text was.
+- The record is kept in memory and never written to a file. What you told a model on your Mac isn't passed on to Claude when you switch.
 - **The screen list** is the names of the buttons and fields in the window in front, with the text in them. In a web page that means the page too: its links, buttons, fields and text, such as your messages or your feed.
+- **With 2 or more screens**, the model can also ask for a list of the open windows on all of them: each one's app, and the first 60 characters of its title. The password apps that Lurch never looks at aren't on that list.
 - **A picture** of that window goes along each time Lurch looks, which is after almost every step. With Claude you can't turn the pictures off.
 - So anything you can read in that window can be sent, private messages included. Close what you don't want read, or use a model on your Mac.
 - Your voice is turned into words on your Mac by Handy. If you set up another speech program, its own rules apply.
@@ -211,7 +223,7 @@ To remove everything, quit Lurch, then delete the app, `~/.lurch` and `~/.peekab
 
 Lurch can press anything it can read by name in the window in front, choose any menu item there, open any app or web address, close or minimize any app's front window, and hide any app. These checks run before each step, whatever the model wants.
 
-A mouse click lands on whatever lies on top. So right before one, Lurch asks macOS what is at that point, and it clicks nothing when another window covers it, the page has moved, or a button is there that it hasn't read yet. When its own bubble is in the way, the bubble steps aside for that moment.
+A mouse click lands on whatever lies on top. So right before one, Lurch asks macOS what is at that point, and it clicks nothing when another window covers it, the page has moved, or a button is there that it hasn't read yet. When its own bubble is in the way, the bubble steps aside for that moment. When the spot is past the edge of the screen, Lurch moves the window onto the screen first.
 
 ### What waits for your Go
 
@@ -282,7 +294,15 @@ When you run it in Terminal, its permission lines are about Terminal and not abo
 python3 -m unittest discover -s tests
 ```
 
-They take about 6 minutes, use a pretend screen and stay out of your settings. 7 of them are skipped unless you set up a simulated browser. [CONTRIBUTING.md](CONTRIBUTING.md) says how, and how to test the app itself.
+They take about 8 minutes, use a pretend screen and stay out of your settings. The ones that run Lurch's own web pages are skipped unless you set up a simulated browser. [CONTRIBUTING.md](CONTRIBUTING.md) says how, and how to test the app itself.
+
+**Time a spoken command:** this prints the seconds from the end of your sentence to each step, up to the task being done. It makes each command into a recording with the Mac's `say` command, plays it into the bubble's page and runs it on the pretend screen, so it needs Handy, Node with [jsdom](https://www.npmjs.com/package/jsdom) and your Claude sign-in, and each command that needs a model counts against your plan.
+
+```bash
+python3 tools/speed_test.py --packages /path/to/node_modules --passes 3
+```
+
+`--models opus:low,haiku:low` compares models, and `--against old=/path/to/old/lurch.py` runs 2 copies of Lurch turn about, which is the fair way to compare them while the Mac is busy with other work.
 
 ## More to read
 

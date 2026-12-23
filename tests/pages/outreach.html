@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Outreach list</title>
+<style>
+  body { margin: 0; font: 14px/1.3 system-ui, sans-serif; color: #111; background: #fff; }
+  h1, p, span, button, a { margin: 0; box-sizing: border-box; white-space: nowrap; overflow: hidden; }
+  h1 { font-size: 22px; }
+  a { color: #0a58ca; }
+  button { font: inherit; border: 1px solid #888; border-radius: 6px; background: #f3f3f3; }
+  .row { border-bottom: 1px solid #ddd; }
+</style>
+</head>
+<body>
+<script src="record.js"></script>
+<script src="people.js"></script>
+<script>
+document.body.append(
+  el('h1', { box: [260, 24, 600, 30], text: 'Outreach list' }),
+  el('p', { box: [260, 66, 900, 20], text: 'Only reach out to people outside Canada. Invite each one with their copied message.' }),
+  el('p', { box: [260, 92, 900, 20], text: 'Already contacted: ' + PEOPLE.filter((p) => p.done).map((p) => p.name).join(', ') + '.' }))
+const box = window.quirks.size ? '&quirk=' + [...window.quirks].join(',') : ''
+PEOPLE.forEach((p, i) => {
+  document.body.append(el('div', { class: 'row', box: [260, 130 + i * 90, 900, 80] },
+    el('span', { box: [0, 16, 260, 22], text: p.name }),
+    el('span', { box: [0, 42, 260, 20], text: p.city + ', ' + p.country }),
+    el('button', { 'data-id': 'copy-' + p.id, box: [420, 22, 170, 36], text: 'Copy the message',
+      onclick: () => { navigator.clipboard.writeText(p.message); report({ type: 'copy', id: p.id }) } }),
+    el('a', { href: 'profile.html?p=' + p.id + box, target: '_blank', 'data-id': 'profile-' + p.id, box: [620, 30, 100, 22], text: 'Open profile' })))
+})
+document.body.style.height = (130 + PEOPLE.length * 90 + 40) + 'px'
+</script>
+</body>
+</html>

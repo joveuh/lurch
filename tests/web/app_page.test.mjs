@@ -134,7 +134,7 @@ await waitFor('the card to close', () => $$('.card').length === 0)
 assert.equal($('#empty').hidden, false)
 assert.equal($('#foot-says').textContent, 'Ready')
 
-// 6. long answers fold behind Show more, and more than 3 messages fold into a count
+// 6. a long answer is shown whole, and more than 3 messages fold into a count
 for (let i = 1; i <= 5; i++) {
   $('#text').value = 'say something ' + i
   $('#form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
@@ -144,12 +144,10 @@ for (let i = 1; i <= 5; i++) {
 }
 await waitFor('the fold link', () => $('.fold') && $('.fold').textContent === '2 more')
 assert.equal($$('.card').length, 3)
-const long = $$('.card').find((c) => [...c.querySelectorAll('button')].some((b) => b.textContent === 'Show more'))
-assert.ok(long, 'a long answer offers Show more')
-assert.ok(long.querySelector('.text').textContent.endsWith(' ...'))
-click([...long.querySelectorAll('button')].find((b) => b.textContent === 'Show more'))
-const reopened = $$('.card').find((c) => [...c.querySelectorAll('button')].some((b) => b.textContent === 'Show less'))
-assert.ok(reopened.querySelector('.text').textContent.length > 300)
+const long = $$('.card').find((c) => c.querySelector('.text').textContent.includes('long on purpose'))
+assert.ok(long, 'the long answer is one of the 3 shown')
+assert.ok(long.querySelector('.text').textContent.trim().endsWith('has to fold it.'), 'all of it is there')
+assert.ok(![...long.querySelectorAll('button')].some((b) => b.textContent === 'Show more'), 'so nothing is held back')
 click($('.fold'))
 assert.equal($$('.card').length, 5)
 

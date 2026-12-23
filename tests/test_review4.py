@@ -85,7 +85,7 @@ class TerminalTests(Gate):
         home.mkdir()
         (home / "settings.json").write_text(json.dumps({
             "source": "local", "omlx_url": self.model.url, "ollama_url": "http://127.0.0.1:9",
-            "local_model": {"source": "omlx", "id": "qwen-test"}, "quick_commands": False, "follow_up_minutes": 0}))
+            "local_model": {"source": "omlx", "id": "qwen-test"}, "quick_commands": False, "memory_minutes": 0}))
         self.model.delay = 1.0                                            # the model takes a while to get to Send
         self.model.script = [call("see"), call("click", on="B2", label="Send"), say("Not sent.")]
         master, slave = pty.openpty()

@@ -62,7 +62,7 @@ def one_pass(args):
     claude.write_text(f'#!/bin/sh\nexport HOME="{Path.home()}"\nexec "{args.claude}" "$@"\n')
     claude.chmod(0o755)
     settings = {"source": "claude", "claude_auth": "plan", "claude_model": args.model, "claude_bin": str(claude),
-                "follow_up_minutes": 0, "notify": False, "speak": "off"}
+                "memory_minutes": 0, "notify": False, "speak": "off"}
     if args.effort:
         settings["claude_effort"] = args.effort
     (folder / "settings.json").write_text(json.dumps(settings))

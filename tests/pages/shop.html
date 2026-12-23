@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Test Shop</title>
+<style>
+  body { margin: 0; font: 14px/1.3 system-ui, sans-serif; color: #111; background: #fff; }
+  h1, h2, p, span, label, a, button, input, select { margin: 0; box-sizing: border-box; overflow: hidden; white-space: nowrap; }
+  h1 { font-size: 22px; } h2 { font-size: 16px; }
+  a { color: #0a58ca; }
+  button, select, input[type=search] { font: inherit; border: 1px solid #888; border-radius: 6px; background: #f3f3f3; }
+  input[type=search] { background: #fff; padding: 0 8px; }
+  .row { border-bottom: 1px solid #ddd; }
+  .panel { background: #fff; border: 1px solid #555; border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.35); }
+  iframe { border: 1px solid #ddd; }
+  .art { background: #7f9cc0; border-radius: 6px; }
+</style>
+</head>
+<body>
+<script src="record.js"></script>
+<script>
+// 30 espresso machines. Stars are never exactly 4.5 under $300, so "more than 4.5" has 1 answer.
+const NAMES = ['Aroma Compact', 'Brisk Barista', 'Crema One', 'Dawn Pro', 'Ember 15 Bar', 'Fjord Slim', 'Grano Duo',
+  'Halo Touch', 'Ivy Classic', 'Jetty Mini', 'Kettle Creek', 'Lumen Auto', 'Mira Steam', 'Nimbus Pod', 'Orbit Manual',
+  'Piccolo Red', 'Quill Sage', 'Rivet Steel', 'Sol Grande', 'Tamp Studio', 'Umber Home', 'Vela Smart', 'Wren Pocket',
+  'Xeno Dual', 'Yarrow Cafe', 'Zephyr Max', 'Alto Press', 'Birch Latte', 'Cove Barista', 'Delta Shot']
+const RATED = [4.2, 4.7, 3.9, 4.8, 4.3, 4.1, 4.9, 4.4, 4.0, 4.6, 4.2, 4.7, 3.8, 4.8, 4.3, 4.1, 4.4, 4.9, 4.0, 4.2,
+  4.6, 4.3, 4.7, 3.7, 4.4, 4.8, 4.1, 4.0, 4.6, 4.2]
+const PRICE = [129.99, 349.99, 89.99, 59.99, 199.99, 79.99, 549.00, 159.00, 99.95, 279.00, 119.00, 189.99, 74.50,
+  229.00, 139.00, 399.00, 84.99, 299.00, 169.99, 109.00, 249.99, 899.00, 64.99, 95.00, 215.00, 319.00, 145.00, 92.00,
+  449.00, 175.50]
+const PAID = new Set([3, 6, 8, 12, 16, 19, 22 + 2, 27])      // these cost money to deliver
+const PRODUCTS = NAMES.map((name, i) => ({
+  id: 'p' + (i + 1), name: name + ' Espresso Maker', stars: RATED[i], price: PRICE[i],
+  ratings: 120 + ((i * 373) % 4000), free: !PAID.has(i), date: ['Tue, Dec 29', 'Wed, Dec 30', 'Thu, Dec 31'][i % 3],
+}))
+// a product that sits in an ad inside a frame of its own
+const SPONSORED = { id: 'ad', name: 'Cascade Pump Espresso Maker', stars: 4.6, price: 279, ratings: 88, free: false, date: 'Wed, Dec 30' }
+window.PRODUCTS = PRODUCTS
+report({ type: 'catalog', id: 'catalog', products: [...PRODUCTS, SPONSORED] })
+
+const money = (n) => '$' + n.toFixed(2)
+const state = { query: '', stars: 0, max: 0, free: false, sort: 'featured', shown: 10, product: '', banner: true, pop: '' }
+const params = new URLSearchParams(location.search)
+const sortKind = params.get('sort') === 'divs' ? 'divs' : 'select'
+const SORTS = [['featured', 'Featured'], ['low', 'Price: Low to High'], ['high', 'Price: High to Low'], ['rating', 'Avg. Customer Review']]
+const root = el('div', { box: [0, 0, 1496, 824] })
+document.body.append(root)
+
+function results() {
+  let list = PRODUCTS.filter((p) => /espresso|coffee|machine|maker|latte/i.test(state.query))
+  if (state.stars) list = list.filter((p) => p.stars >= state.stars)
+  if (state.max) list = list.filter((p) => p.price < state.max)
+  if (state.free) list = list.filter((p) => p.free)
+  const by = { low: (a, b) => a.price - b.price, high: (a, b) => b.price - a.price,
+    rating: (a, b) => b.stars - a.stars || b.ratings - a.ratings }[state.sort]
+  return by ? [...list].sort(by) : list
+}
+
+function change(set, why) {
+  Object.assign(state, set)
+  report({ type: 'state', id: why, query: state.query, stars: state.stars, max: state.max, free: state.free,
+    sort: state.sort, product: state.product })
+  draw()
+}
+
+function search(words) {
+  report({ type: 'search', id: 'q', value: words })
+  change({ query: words, product: '', shown: 10 }, 'search')
+}
+
+// ---- the search box fills in a suggestion, selected, as a browser does
+const SUGGESTIONS = ['espresso machine', 'espresso cups', 'electric kettle', 'milk frother']
+function suggest(event) {
+  const box = event.target
+  if (!event.inputType || event.inputType.startsWith('delete') || box.selectionEnd !== box.value.length) return
+  const typed = box.value
+  const hit = typed && SUGGESTIONS.find((s) => s.startsWith(typed.toLowerCase()) && s.length > typed.length)
+  if (!hit) return
+  box.value = typed + hit.slice(typed.length)
+  box.setSelectionRange(typed.length, box.value.length)
+}
+
+const q = el('input', { id: 'q', 'data-id': 'searchbox', type: 'search', 'aria-label': 'Search Test Shop', autocomplete: 'off',
+  box: [260, 14, 600, 36], oninput: suggest })
+const form = el('form', { box: [0, 0, 1496, 70], onsubmit: (e) => { e.preventDefault(); search(q.value.trim()) } },
+  el('h1', { box: [20, 18, 200, 30], text: 'Test Shop' }), q,
+  el('button', { type: 'submit', 'data-id': 'searchbutton', box: [868, 14, 90, 36], text: 'Search' }))
+root.append(form)
+const body = el('div', { box: [0, 70, 1496, 754] })
+const over = el('div', { box: [0, 0, 1496, 824] })
+over.style.display = 'contents'
+root.append(body, over)
+
+function check(label, on, set, id, y) {
+  const box = el('input', { type: 'checkbox', 'data-id': id, 'aria-label': label, box: [20, y, 18, 18], onchange: (e) => set(e.target.checked) })
+  box.checked = on
+  return [box, el('span', { box: [46, y, 180, 18], text: label })]
+}
+
+function card(p, y) {
+  return el('div', { class: 'row', box: [260, y, 900, 140] },
+    el('a', { href: '#' + p.id, 'data-id': 'open-' + p.id, box: [0, 8, 440, 24], text: p.name,
+      onclick: (e) => { e.preventDefault(); change({ product: p.id, pop: '' }, 'open') } }),
+    el('span', { box: [0, 38, 260, 20], text: p.stars.toFixed(1) + ' out of 5 stars (' + p.ratings + ' ratings)' }),
+    el('span', { box: [0, 64, 120, 24], text: money(p.price) }),
+    el('span', { box: [0, 92, 360, 20], text: (p.free ? 'FREE delivery ' : '$9.99 delivery ') + p.date }),
+    el('div', { class: 'art', box: [470, 10, 200, 120] }),          // where a shop shows the product's picture
+    el('button', { 'data-id': 'add-' + p.id, box: [700, 50, 140, 34], text: 'Add to cart' }))
+}
+
+function home() {
+  document.body.style.height = '824px'
+  body.append(el('h2', { box: [260, 16, 400, 24], text: "Today's deals" }))
+  ;['Stainless Electric Kettle', 'Ceramic Pour-over Set', 'Burr Coffee Grinder'].forEach((name, i) => {
+    body.append(el('a', { href: '#deal' + i, 'data-id': 'deal' + i, box: [260, 60 + i * 60, 320, 24], text: name,
+      onclick: (e) => e.preventDefault() }), el('span', { box: [620, 60 + i * 60, 100, 24], text: money(24.99 + i * 10) }))
+  })
+}
+
+function sortMenu() {
+  if (sortKind === 'select') {
+    const select = el('select', { 'data-id': 'sort', 'aria-label': 'Sort by', box: [900, 8, 240, 32],
+      onchange: (e) => change({ sort: e.target.value, shown: 10 }, 'sort') },
+      ...SORTS.map(([value, label]) => el('option', { value, text: label })))
+    select.value = state.sort
+    return [el('span', { box: [830, 14, 70, 20], text: 'Sort by:' }), select]
+  }
+  const current = SORTS.find(([value]) => value === state.sort)[1]
+  const trigger = el('div', { 'data-id': 'sort', class: 'panel', box: [900, 8, 240, 32], text: 'Sort by: ' + current,
+    onclick: () => change({ pop: state.pop === 'sort' ? '' : 'sort' }, 'sortmenu') })
+  return [trigger]
+}
+
+function listing() {
+  const list = results()
+  const shown = list.slice(0, state.shown)
+  body.append(el('h2', { box: [260, 14, 540, 22], text: list.length + ' results for "' + state.query + '"' }), ...sortMenu())
+  body.append(el('h2', { box: [20, 50, 200, 22], text: 'Customer Reviews' }),
+    ...check('4.5 stars & up', state.stars === 4.5, (on) => change({ stars: on ? 4.5 : 0, shown: 10 }, 'stars'), 'f-stars45', 82),
+    ...check('4 stars & up', state.stars === 4, (on) => change({ stars: on ? 4 : 0, shown: 10 }, 'stars'), 'f-stars4', 110),
+    el('h2', { box: [20, 150, 200, 22], text: 'Price' }),
+    ...check('Under $100', state.max === 100, (on) => change({ max: on ? 100 : 0, shown: 10 }, 'price'), 'f-under100', 182),
+    ...check('Under $200', state.max === 200, (on) => change({ max: on ? 200 : 0, shown: 10 }, 'price'), 'f-under200', 210),
+    ...check('Under $300', state.max === 300, (on) => change({ max: on ? 300 : 0, shown: 10 }, 'price'), 'f-under300', 238),
+    el('h2', { box: [20, 278, 200, 22], text: 'Delivery' }),
+    ...check('Free delivery', state.free, (on) => change({ free: on, shown: 10 }, 'delivery'), 'f-free', 310))
+  let y = 56
+  shown.forEach((p, i) => {
+    if (i === 1) {
+      const frame = el('iframe', { src: 'product_frame.html', title: 'Sponsored', 'data-id': 'adframe', box: [260, y, 900, 140] })
+      body.append(frame)
+      y += 150
+    }
+    body.append(card(p, y))
+    y += 150
+  })
+  if (shown.length < list.length) body.append(el('span', { box: [260, y + 10, 300, 20], text: 'Loading more as you scroll' }))
+  document.body.style.height = (70 + y + 60) + 'px'
+}
+
+function product() {
+  const p = [...PRODUCTS, SPONSORED].find((x) => x.id === state.product)
+  document.body.style.height = '824px'
+  body.append(
+    el('a', { href: '#back', 'data-id': 'back-to-results', box: [20, 12, 160, 24], text: 'Back to results',
+      onclick: (e) => { e.preventDefault(); change({ product: '', pop: '' }, 'back') } }),
+    el('h1', { box: [260, 40, 800, 32], text: p.name }),
+    el('button', { 'data-id': 'rating-' + p.id, box: [260, 90, 300, 30], text: p.stars.toFixed(1) + ' out of 5 stars, ' + p.ratings + ' ratings',
+      onclick: () => change({ pop: 'ratings' }, 'ratings') }),
+    el('span', { box: [260, 140, 160, 28], text: money(p.price) }),
+    el('span', { box: [260, 180, 400, 22], text: (p.free ? 'FREE delivery ' : '$9.99 delivery ') + p.date }),
+    el('button', { 'data-id': 'add-' + p.id, box: [260, 220, 180, 40], text: 'Add to cart' }))
+}
+
+function popups() {
+  if (state.pop === 'ratings') {
+    over.append(el('div', { class: 'panel', role: 'dialog', 'aria-label': 'Rating details', box: [580, 170, 360, 240] },
+      el('h2', { box: [20, 16, 300, 24], text: 'Rating details' }),
+      ...['5 star 72%', '4 star 18%', '3 star 5%', '2 star 2%', '1 star 3%'].map((line, i) => el('span', { box: [20, 56 + i * 26, 200, 20], text: line })),
+      el('button', { 'data-id': 'close-ratings', box: [250, 192, 90, 32], text: 'Close', onclick: () => change({ pop: '' }, 'closeratings') })))
+  }
+  if (state.pop === 'sort') {
+    over.append(el('div', { class: 'panel', box: [900, 112, 240, 4 * 34 + 8] },
+      ...SORTS.map(([value, label], i) => el('div', { 'data-id': 'sort-' + value, box: [8, 6 + i * 34, 224, 30], text: label,
+        onclick: () => change({ sort: value, pop: '', shown: 10 }, 'sort') }))))
+  }
+  if (state.banner) {
+    const gone = () => { state.banner = false; report({ type: 'state', id: 'banner' }); draw() }
+    over.append(el('div', { class: 'panel', role: 'dialog', 'aria-label': 'Cookie banner', fixed: true, box: [240, 100, 940, 420] },
+      el('h2', { box: [30, 24, 600, 26], text: 'We value your privacy' }),
+      el('p', { box: [30, 66, 860, 22], text: 'We use cookies to improve your shopping.' }),
+      el('div', { class: 'art', box: [30, 110, 880, 210] }),
+      el('button', { 'data-id': 'cookie-accept', box: [30, 350, 160, 44], text: 'Accept all', onclick: gone }),
+      el('button', { 'data-id': 'cookie-reject', box: [210, 350, 160, 44], text: 'Reject all', onclick: gone })))
+  }
+}
+
+function draw() {
+  const at = window.scrollY
+  body.replaceChildren()
+  over.replaceChildren()
+  if (state.product) product()
+  else if (state.query) listing()
+  else home()
+  popups()
+  if (state.product && !drawn.startsWith('p')) window.scrollTo(0, 0)
+  else if (at) window.scrollTo(0, at)
+  drawn = state.product ? 'p' : 'list'
+}
+let drawn = ''
+
+addEventListener('scroll', () => {
+  if (state.product || !state.query) return
+  const height = parseInt(document.body.style.height, 10)
+  if (window.scrollY + window.innerHeight > height - 200 && state.shown < results().length) change({ shown: state.shown + 10 }, 'more')
+})
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.pop) change({ pop: '' }, 'escape') })
+addEventListener('message', (e) => {
+  if (e.data && e.data.open) change({ product: e.data.open }, 'open')
+})
+
+// a button that moves when the page finishes loading: the rest of the page arrives 1 second after the first letter typed
+if (window.quirks.has('moves')) {
+  q.addEventListener('input', () => setTimeout(() => {
+    place(form.querySelector('button'), [1100, 14, 90, 36])
+    form.append(el('button', { type: 'button', 'data-id': 'late', box: [868, 14, 220, 36], text: 'Sign up for deals' }))
+  }, 1000), { once: true })
+}
+if (params.get('q')) { q.value = params.get('q'); change({ query: params.get('q') }, 'address') }
+if (params.get('banner') === 'off') state.banner = false
+draw()
+</script>
+</body>
+</html>
