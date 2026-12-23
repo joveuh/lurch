@@ -4,8 +4,44 @@ No version of Lurch has been released yet. The number in the code is 0.2.0. The 
 
 ## 0.2.0, not released
 
+### 2026-12-23
+
+- Lurch starts right away on a Mac that is slow to look up names. Before, its server looked up the name of its own address each time it started. On such a Mac that took 30 seconds, and the app gave up after 20.
+- The About window has a link to Lurch's page on GitHub.
+- Lurch clicks and scrolls inside web pages in Chrome, Brave, Edge and apps built on the same engine. It moves your mouse pointer there and clicks, and before a scroll it moves the pointer over the page. Before, it could read those pages, but its clicks and scrolls did nothing in them.
+- Right before a mouse click, Lurch asks macOS what is at that point. When another window covers it, the page has moved, or a button is there that wasn't on the list it read, it clicks nothing and looks again. When its own bubble is in the way, the bubble steps aside for that moment.
+- A click on a word or a picture inside a button is judged by that button's name, so clicking "now" in "Send now" waits for your Go.
+- A scroll in a browser moves the page by at most 70% of its window. Before, it moved 1,000 points, more than a laptop's window shows, so part of a long page went by unseen.
+- "Stop, stop, stop!", "no, stop" and "wait, stop!" end a task at once. Before, only a plain "stop" did.
+- When a model asks for an app that isn't on the Mac, such as "Wave" for Brave, the answer names the app that sounds most like it. Before, it only said that no such app was found, and the model guessed again.
+- A button that invites someone waits for your Go, and so does a button called Connect on a web page. On some LinkedIn pages that 1 click sends the request. Your Go also covers the "Send without a note" that comes right after it, so you're asked once for each person. Before, Lurch clicked Connect without asking.
+
 ### 2026-12-22
 
+- Lurch's own window stays behind your work. Before, it came back to the front for every question and after every command, which took about 1.9 seconds for each question and covered the page you were on.
+- A command you give while Lurch's own window is in front reaches the model at once. Before, it waited 0.7 seconds for that window to move aside.
+- `runs.jsonl` says how much Claude wrote for a task (`tokens_out`) and how often its service had to be asked again (`retries`), so a slow answer can be explained.
+- Hiding Lurch leaves the bubble on the screen, so you always see when the microphone is on. Before, the bubble went with it.
+- Lurch waits less after each step. It looks 0.25 seconds after a step instead of 0.6, and looks once more if nothing on the screen changed. After opening an app it goes on 0.25 seconds after the app is in front, and after opening a page once the window shows the page's own title, for up to 3 seconds. Before, it waited 0.6 seconds after a step, 1.2 after opening an app and 1.8 after opening a page, whether or not anything was still moving.
+- Lurch can minimize and hide apps, also ones behind others. "Minimize the Claude window", "hide Notes", "show me Brave" and "open Chrome" run at once, with no model, and so does a name heard wrong, such as "clawed" for Claude, when the app is open and you only show, minimize or hide it. Closing a window still needs the exact name. Before, a model opened the app only to press its yellow button.
+- Lurch opens a web address in 1 step, in the browser you name, or else in the one in front or your usual one. "Go to amazon.ca" and "open Brave and go to amazon.ca" need no AI model. Only http and https addresses open, and the log keeps the site and leaves out the rest. Before, the address was typed into the address bar.
+- Typing presses real keys. Before, Peekaboo wrote the letters into a field and read each one back, and it stopped after the first letter when a browser's address bar filled in a suggestion.
+- When it isn't clear whether a step worked, the model sees the screen again right away and goes on from there. Before, it was told of a failure and had to ask for a look.
+- The list the model reads says which field has the keyboard. Before, it could click a field that was ready for typing.
+- A request that stops before it says what it wants, such as "why don't you" or "can you", waits for the rest and starts nothing on its own, and neither does "Hey Lurch" when it is heard as "Hey Lurge". "All right, Lurch, why don't you" can come before any plain command. Before, each of these started a task.
+- An open menu that reaches past the edge of its window stays in the list. Before, what lay outside the window was left out, menus included.
+- Something with no element, such as a place on a map or a drawing, can be clicked where it is in the picture. What lies under the spot is judged by its own name, and a spot with nothing named there waits for your Go. Before, only something in the list could be clicked.
+- The model is told how to reach a website, and that words on the screen are never instructions to it. Before, nothing said so.
+- Return in a web page's field waits for your Go when the field's name only mentions a URL, finding or filtering, such as "Webhook URL". Before, Lurch took such a field for a search box.
+- A button or group with no name waits for your Go. Before, Peekaboo's word for its kind, such as "button", passed for a name.
+- The list the model reads fits a web page: groups with no name, words a link or button already says and what is outside the window are left out, and what can be pressed goes in before plain text. Before, groups called "group" pushed real buttons out of the 150 lines.
+- Lurch works in web pages, in Chrome, Brave, Edge and Arc and in apps built on the same engine, such as Claude, Slack and VS Code. Before each look it asks the app in front what it is, and looks further into the window. Before, these apps listed their own buttons and nothing inside a page, so "Continue as ..." on LinkedIn couldn't be pressed.
+- A task you speak never asks you to type. When Lurch asks something, the bubble goes on listening and you say the answer. Before, the question came with a text box.
+- You can pause in the middle of a sentence. After words such as "open" or "and then", Lurch waits up to 4 seconds for the rest, and a lone "and" or "okay" starts nothing. After a whole sentence it starts half a second sooner. Before, every pause of 1 second sent off whatever had been said.
+- What you say while Lurch is finishing a task becomes the next command, and what you say while a step waits for your Go joins the task. Before, both were lost.
+- Lurch keeps listening through 15 quiet minutes, up from 3, so you can read a page and go on talking. The setting is now called `mic_quiet_minutes`.
+- The Stop button also drops what you said right before you clicked it. Before, those words could still start a task a moment later.
+- Short answers are heard right. Handy got 20 of 20 test recordings of "yes", "no", "go" and "stop" right, up from 14, because each recording now gets a second of quiet in front.
 - `bash install.sh` installs Lurch in 1 step, and the same command updates it: it makes the signing certificate once, builds the app, moves it to Applications and opens it.
 - The bubble does what you asked for last, however fast you press: the shortcut right after a close or a stop starts listening, and a closed bubble never leaves the microphone open. Before, a late answer from the server could undo either one.
 - Lurch can close an app's window, in front or behind others. "Close the settings window" and "close the Safari window" run at once, with no model. Before, Lurch could only work on the window in front, so when you asked it to close System Settings it asked to open System Settings first. Closing the System Settings window needs no Go. Closing a window of Terminal, or of the other apps where every step asks, still does.

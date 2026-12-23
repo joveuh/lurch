@@ -410,7 +410,7 @@ class CountTests(Gate):
         backend.should_stop = lambda: True
         with self.assertRaises(tv.Stopped):
             backend.act("type_text", {"text": "on my way", "press_return": True})
-        self.assertEqual(self.argv(), [["type", "--foreground", "--accept-dispatched", "--json", "--no-remote",
+        self.assertEqual(self.argv(), [["type", "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched", "--json", "--no-remote",
                                        "--", "on my way"]])
 
     def test_keys_that_only_move_about_go_out_together_and_forward_delete_has_its_spelling(self):

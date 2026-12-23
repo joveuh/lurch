@@ -33,14 +33,18 @@ jobs:
       - name: Run the tests
         env:
           LURCH_WEBTEST: ${{ runner.temp }}/webtest
-        run: python3 -m unittest discover -s tests
+        run: python3 -m unittest discover -s tests --durations 15
 
+      # The last 2 steps run after a failed test too, so 1 run shows everything that is wrong.
       - name: Install the app into a folder of its own, with the README's command
+        id: install
+        if: ${{ !cancelled() }}
         run: |
           mkdir "$RUNNER_TEMP/applications"
           LURCH_INSTALL_FOLDER="$RUNNER_TEMP/applications" SIGN_IDENTITY=- bash install.sh --no-open
 
       - name: Run the installed app's self-test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           LURCH_HOME="$(mktemp -d)" "$RUNNER_TEMP/applications/Lurch.app/Contents/MacOS/Lurch" \
             --self-test --port 36611

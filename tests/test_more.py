@@ -46,16 +46,19 @@ class GateTests(Base):
         self.assertEqual(self.backend.calls, [])
         self.assertEqual(self.cards("confirm"), [])                       # nothing to ask about: it was refused
 
-    def test_a_click_at_a_bare_spot_is_not_a_thing(self):
-        # a spot on the screen has no name to judge, so a click always names an element from the list
-        self.model.script = [call("see"), call("click", x=10, y=20, label="blank"), say("ok")]
+    def test_a_click_at_a_spot_needs_a_picture_to_find_it_in(self):
+        # the pretend screen has no picture, so there is nothing that says where a spot is or what is there
+        self.model.script = [call("see"), call("click", x=10, y=20, label="blank"), call("click", label="blank"),
+                             say("ok")]
         self.engine.start("go")
         self.wait_done()
-        self.assertIn("click needs `on`", self.last_tool_results()[1])
+        results = self.last_tool_results()
+        self.assertEqual(results[1], "There is no picture to find a spot in here, so click an element by its id.")
+        self.assertIn("click needs `on`", results[2])
         self.assertEqual(self.cards("confirm"), [])
         self.assertEqual(self.backend.calls, [])
         click = next(t for t in tv.TOOLS if t["name"] == "click")
-        self.assertEqual(sorted(click["schema"]["properties"]), ["label", "on"])
+        self.assertEqual(sorted(click["schema"]["properties"]), ["label", "on", "x", "y"])
 
     def test_an_old_id_is_checked_against_a_fresh_look_before_it_is_clicked(self):
         self.settings.update({"auto_look": False})
@@ -296,6 +299,10 @@ class ScreenReadingTests(Base):
         self.assertEqual(tv.field_kind("text field", "Address and search bar"), "search")
         self.assertEqual(tv.field_kind("search text field", ""), "search")
         self.assertEqual(tv.field_kind("text field", "Email"), "field")
+        for name in ("Find in page", "Filter\u2026", "URL"):
+            self.assertEqual(tv.field_kind("text field", name), "search", name)
+        for name in ("Webhook URL", "Find your account", "Filter rule to delete"):     # fields of a page's form,
+            self.assertEqual(tv.field_kind("text field", name), "field", name)         # where Return submits it
 
     def test_names_that_fit_and_names_that_do_not(self):
         self.assertTrue(tv.names_match("Send", "Send"))
@@ -619,7 +626,7 @@ class LocalModelTests(Base):
         later = self.model.requests[-1]
         self.assertNotIn("tools", later)
         self.assertIn("<tool_call>", later["messages"][0]["content"])     # the manual is in the instructions
-        self.assertIn("- click(on: string, label: string", later["messages"][0]["content"])
+        self.assertIn("- click(on?: string, label?: string, x?: integer, y?: integer)", later["messages"][0]["content"])
         self.assertEqual([m["role"] for m in later["messages"]],
                          ["system", "user", "assistant", "user", "assistant", "user"])
         self.assertTrue(later["messages"][3]["content"].startswith("Result of see:\nFrontmost app: Notes"))
@@ -826,10 +833,12 @@ class SpokenRepliesTests(Base):
         self.assertEqual(self.hub.state()["run"]["state"], "stopped")                # and no new run was made
 
     def test_other_words_while_it_waits_are_not_taken_for_a_yes(self):
-        self.waiting()
+        card = self.waiting()
         for said in ("yes please open the calendar", "going", "go to the next page", "cancel my subscription"):
+            self.assertIn("joined", self.engine.start(said, via="mic"), said)          # kept for the model, not an answer
             with self.assertRaises(tv.Busy, msg=said):
-                self.engine.start(said, via="mic")
+                self.engine.start(said, via="typed")
+        self.assertEqual([c["id"] for c in self.cards("confirm")], [card["id"]])
         self.assertEqual(self.backend.calls, [])
 
     def test_spoken_answers_can_be_switched_off(self):
@@ -901,12 +910,18 @@ class QuickCommandTests(Base):
                 ("type_text", {"text": "hello", "press_return": True})]},
             "undo that": {"steps": [("hotkey", {"keys": "cmd,z"})]},
             "click the New Note button": {"click": "new note"},
+            "Go to Amazon.ca.": {"steps": [("open_address", {"address": "amazon.ca"})]},
+            "Okay, open bbc.co.uk in Safari": {"steps": [("open_address", {"address": "bbc.co.uk", "app": "safari"})]},
+            "open a new tab and go to github.com": {"steps": [("open_address", {"address": "github.com"})]},
+            "Hey Lurge. Open Safari": {"steps": [("open_app", {"name": "Safari"})]},
+            "all right, Dirks, why don\u2019t you undo that?": {"steps": [("hotkey", {"keys": "cmd,z"})]},
         }
         for said, plan in plain.items():
             self.assertEqual(tv.parse_quick(said), plan, said)
         for said in ("open the email from John and reply", "open my downloads folder", "what's on my screen",
                      "open Notes and type hello", "type hello then press tab", "scroll until you find the price",
-                     "book a table for two", "", "open"):
+                     "book a table for two", "", "open", "go to amazon.ca and find a latte maker",
+                     "Okay, undo, then open Safari", "okay, undo, can you open Safari"):          # the undo isn't lost
             self.assertIsNone(tv.parse_quick(said), said)
 
     def test_a_plain_command_runs_at_once_with_no_model_and_no_card(self):
@@ -1100,10 +1115,10 @@ class MicTests(Base):
         self.assertEqual(self.engine.transcribe(src.read_bytes()), "open notes")
         with wave.open(str(Path(self.tmp) / "got.wav")) as got:
             self.assertEqual((got.getnchannels(), got.getframerate(), got.getsampwidth()), (1, 16000, 2))
-            self.assertAlmostEqual(got.getnframes(), 16000, delta=200)
+            self.assertAlmostEqual(got.getnframes(), 32000, delta=200)     # its 1 second, after 1 second of quiet
         self.assertEqual(list((Path(self.tmp) / "audio").iterdir()), [])
 
-    def test_a_recording_already_16_khz_mono_reaches_the_command_untouched(self):
+    def test_a_recording_already_16_khz_mono_reaches_the_command_unconverted(self):
         import wave
         src = Path(self.tmp) / "ok.wav"
         with wave.open(str(src), "wb") as w:
@@ -1114,7 +1129,7 @@ class MicTests(Base):
         fake.chmod(0o755)
         self.settings.update({"transcribe_cmd": [str(fake), "{wav}"]})
         self.engine.transcribe(src.read_bytes())
-        self.assertEqual((Path(self.tmp) / "got.wav").read_bytes(), src.read_bytes())
+        self.assertEqual((Path(self.tmp) / "got.wav").read_bytes(), tv.quiet_first(src.read_bytes()))
 
     def test_what_a_transcriber_prints_is_read_as_json_as_handys_plain_text_or_as_plain_words(self):
         self.assertEqual(tv.heard_words('{"model":"m","text":"Open  notes.","rtf":2}\n'), "Open notes.")
@@ -1139,7 +1154,7 @@ class MicTests(Base):
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
-        server = tv.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        server = tv.LocalServer(("127.0.0.1", 0), H)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(lambda: (server.shutdown(), server.server_close()))
         self.settings.update({"transcribe_model": "gemma4:e2b",

@@ -35,7 +35,7 @@ To change the file by hand, quit Lurch first, save the file, then open Lurch aga
 | `wake_words` | The words that make a Handy transcript a command. Capitals make no difference | `Lurch` | File |
 | `speak` | Reads cards aloud: `off`, `needs` or `all` | `off` | Window |
 | `shortcut` | The keys that open the bubble | `ctrl+option+space` | Window |
-| `listen_idle_minutes` | Closes the microphone after this long with nothing said | 3 | File |
+| `mic_quiet_minutes` | Closes the microphone after this long with nothing said | 15 | File |
 
 `speech_model` wins over `transcribe_cmd`, and `transcribe_cmd` wins over `transcribe_model`.
 
@@ -45,13 +45,13 @@ To change the file by hand, quit Lurch first, save the file, then open Lurch aga
 |---|---|---|---|
 | `auto_mode` | Off means every step that acts asks first | on | Window |
 | `voice_confirm` | A spoken "go" or "cancel" answers a question | on | Window |
-| `stop_words` | Words in a button or menu name that make it ask | 33 words, such as `send` and `pay` | File |
-| `always_ask_apps` | Apps where every step asks. Closing the System Settings window is the 1 exception | System Settings, terminals and 4 more | File |
+| `stop_words` | Words in a button or menu name that make it ask. `invite` always does, on this list or not | 33 words, such as `send` and `pay` | File |
+| `always_ask_apps` | Apps where every step asks. Closing, minimizing or hiding System Settings is the 1 exception | System Settings, terminals and 4 more | File |
 | `blocked_apps` | Apps it never looks at or touches | 7 password managers | File |
 | `only_apps` | When it holds names, the only apps Lurch may look at or touch | empty | File |
 | `enter_sends_apps` | Apps where Return asks, because it sends | Messages, Mail, Slack and 9 more | File |
 | `enter_runs_apps` | Editors where Return asks, because it can run a command | 12 editors | File |
-| `browser_apps` | Browsers, where Return asks unless a search box has the cursor | 29 browsers | File |
+| `browser_apps` | Browsers: a web address opens only in one of these, and Return asks there unless a search box has the cursor | 29 browsers | File |
 | `delete_asks_apps` | Apps where the Delete key asks | Mail, Photos, Finder and 5 more | File |
 | `max_actions`, `max_minutes` | How much 1 command may do before it asks whether to go on | 40 actions, 5 minutes | File |
 
@@ -61,7 +61,7 @@ A list in the file replaces the whole built-in list. Copy the built-in one from 
 
 | Setting | What it does | Default | Where |
 |---|---|---|---|
-| `quick_commands` | Plain commands such as "open Safari" run with no model | on | Window |
+| `quick_commands` | Plain commands such as "open Safari" or "go to example.com" run with no model | on | Window |
 | `step_aside` | A command given in the settings window goes to the app behind it | on | Window |
 | `notify` | A macOS notification when a question waits for you | on | Window |
 | `auto_look` | Looks at the screen again after each step | on | File |

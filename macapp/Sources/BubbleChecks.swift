@@ -82,6 +82,7 @@ enum BubbleChecks {
         first.toPage = { if $0.type == .leftMouseDown { clicks += 1 } }
         let start = top(first)
         check(first.sharingType != .none, "the bubble shows in screenshots and recordings", "its window is hidden from them")
+        check(!first.canHide, "the bubble stays when Lurch or every other app is hidden", "it goes with them")
         check(start == NSPoint(x: area.midX, y: area.maxY), "the bubble starts at the top centre of this screen", "\(start)")
 
         let edge = NSPoint(x: 20, y: 36), button = NSPoint(x: 257, y: 36), field = NSPoint(x: 100, y: 36)
@@ -105,6 +106,16 @@ enum BubbleChecks {
         second.place(NSSize(width: 344, height: 260))
         check(top(second) == again, "its top centre stays put when it grows", "\(top(second))")
         second.place(size)
+        for (panel, place) in [(first, "where it was dragged"), (launch(), "after a new start")] {
+            let home = panel.frame
+            panel.aside = true
+            panel.place(size)
+            check(!panel.frame.intersects(home) && area.contains(panel.frame), "it steps aside for a click \(place), and stays on the screen",
+                  "\(panel.frame), from \(home)")
+            panel.aside = false
+            panel.place(size)
+            check(panel.frame == home, "and it comes back \(place)", "\(panel.frame), not \(home)")
+        }
         drag(second, from: edge, by: 9000, 9000)
         check(area.contains(second.frame.insetBy(dx: 1, dy: 1)) || NSScreen.screens.count > 1,
               "it can't be dragged off the screen", "\(second.frame)")

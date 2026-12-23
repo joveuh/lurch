@@ -137,8 +137,8 @@ function view() {
   const waiting = state.cards.find((c) => c.waiting);
   if (micError) return { mode: "error", label: micError, stop: false };
   if (state.running) {
+    if (state.listening && (speaking || waiting?.kind === "question")) return { mode: "listening", label: "Listening", stop: true };
     if (waiting) return { mode: "waiting", label: waiting.kind === "confirm" ? "Waiting for your Go" : "Waiting for your answer", stop: true };
-    if (state.listening && speaking) return { mode: "listening", label: "Listening", stop: true };
     const title = state.run && state.run.title;
     return title ? { mode: "titled", label: title, stop: true } : { mode: "working", label: "Working", stop: true };
   }
@@ -146,6 +146,7 @@ function view() {
   return { mode: "idle", label: "Control computer", stop: false };
 }
 
+const spoken = () => Boolean(state && state.run && ["mic", "handy", "direct"].includes(state.run.via));
 const runningId = () => state && state.running && state.run ? state.run.id : "";
 const waitingId = () => (state && state.cards.find((c) => c.waiting) || {}).id || "";
 
@@ -180,8 +181,13 @@ function renderCards() {
                        onclick: () => api("POST", `/voice/cards/${card.id}/answer`, { reply: b.id }) },
           b.id === "go" ? "Go" : "No"))));
       if (card.strict) node.append(el("div", { class: "note" }, "This one needs a click. A spoken yes doesn't count."));
+      else if (state.listening && state.settings.voice_confirm) node.append(el("div", { class: "note" }, "Click, or say \u201cgo\u201d or \u201cno\u201d."));
     }
-    if (card.kind === "question" && card.waiting) {
+    // A question is answered by speaking. Only a task that was typed, with the microphone off, gets a box to type in.
+    if (card.kind === "question" && card.waiting && !state.listening && spoken()) {
+      node.append(el("div", { class: "acts" },
+        el("button", { type: "button", class: "primary", onclick: () => askListening(true).catch(() => {}) }, "Speak your answer")));
+    } else if (card.kind === "question" && card.waiting && !state.listening) {
       const input = el("input", { type: "text", placeholder: "Your answer", "aria-label": "Your answer", value: answerDraft });
       input.addEventListener("input", () => { answerDraft = input.value; });
       const send = () => { const reply = input.value.trim(); if (reply) { answerDraft = ""; api("POST", `/voice/cards/${card.id}/answer`, { reply }); } };
@@ -226,9 +232,10 @@ function tellWindow() {
     return [r.left, r.top, r.width, r.height];
   });
   const visible = isVisible(), box = $("bubble").getBoundingClientRect();
-  const asked = !!(state && state.cards.some((c) => c.waiting && c.kind === "question"));
+  const asked = Boolean($("cards").querySelector("input"));
   window.webkit?.messageHandlers?.lurchSize?.postMessage({
     visible, width: Math.ceil(box.width) + 24, height: Math.ceil(box.height) + 24,
+    aside: Boolean(state && state.bubble_aside),           // a mouse click is on its way to something under the bubble
     keys: visible && ($("bubble").dataset.mode === "idle" || asked),       // the text line and a question's answer are typed
     shapes: places(".mark, .pill, .line, .card"), controls: places("button, input:not(:placeholder-shown)"),
     fields: places("input:placeholder-shown") });
@@ -259,9 +266,11 @@ function encodeWav(chunks, fromRate, toRate = 16000) {
   return buffer;
 }
 
-// Cuts a stream of audio chunks into sentences: a sentence ends after 1 second of quiet, or at 25 seconds.
-function sentenceCutter(rate, onSentence, onSpeaking) {
-  const quietEnd = 1.0, longest = 25, shortest = 0.35;
+// Cuts a stream of audio chunks into pieces: a piece ends after half a second of quiet, or at 25 seconds. A pause in the
+// middle of a sentence cuts it too, and weigh() below puts it together again. A piece with less than `shortest()`
+// seconds of sound is a knock or a click, and is left out.
+function sentenceCutter(rate, onSentence, onSpeaking, shortest = () => 0.35) {
+  const quietEnd = 0.5, longest = 25;
   let floor = 0.004, current = null, quiet = 0, voiced = 0, recent = [];
   return (chunk) => {
     let sum = 0;
@@ -277,21 +286,57 @@ function sentenceCutter(rate, onSentence, onSpeaking) {
     const length = current.reduce((n, c) => n + c.length, 0) / rate;
     if (quiet >= quietEnd || length >= longest) {
       const done = current, heard = voiced;
-      current = null; recent = []; onSpeaking(false);
-      if (heard >= shortest) onSentence(done);
+      current = null; recent = [];
+      if (heard >= shortest()) onSentence(done);
+      onSpeaking(false);
     }
   };
 }
 
-async function sendSentence(chunks, rate) {
-  try {
-    const res = await fetch("/voice/speech", { method: "POST", headers: { "X-Lurch-Token": TOKEN, "Content-Type": "audio/wav" },
-                                              body: encodeWav(chunks, rate) });
-    await res.json().catch(() => ({}));
-  } catch (err) { /* the next state read says whether the server is still there */ }
+// ---- from pieces to a command. The words of each piece are held until the owner is done: a whole sentence goes out as soon
+// as it's quiet, and one that stops in the middle ("open", "and then") waits for the rest.
+const HOLD = window.lurchHold || { talking: 2500, unfinished: 3500 };        // ms, the longest that held words wait
+const NOTHING = { text: "", unfinished: false, seconds: 0 };
+let held = NOTHING, holdTimer = 0, hearing = Promise.resolve(), pieces = 0, listenings = 0;
+
+function sendSentence(chunks, rate) {
+  const body = encodeWav(chunks, rate), mine = listenings;
+  pieces += 1;
+  clearTimeout(holdTimer);
+  hearing = hearing.then(() => hear(body, mine)).catch(() => { /* the next state read says whether the server is there */ })
+    .then(() => { pieces -= 1; weigh(); });
+  return hearing;
 }
 
-function setSpeaking(on) { if (speaking !== on) { speaking = on; if (state) render(); } }
+async function hear(body, mine) {
+  const res = await fetch("/voice/words", { method: "POST", body, headers: {
+    "X-Lurch-Token": TOKEN, "Content-Type": "audio/wav", "X-Lurch-Before": encodeURIComponent(held.text) } });
+  const out = await res.json();
+  if (!out.heard || mine !== listenings) return;                             // nothing was said, or the owner stopped
+  held = { text: out.heard, unfinished: out.unfinished, seconds: held.seconds + out.seconds };
+  if (out.now) sendHeld();                                                   // a stop, or the answer to a waiting Go
+}
+
+function weigh() {
+  clearTimeout(holdTimer);
+  if (!held.text || pieces) return;                                          // more words are being worked out
+  if (!held.unfinished && !speaking) return sendHeld();
+  if (held.unfinished && speaking) return;                                   // the rest is being said right now
+  holdTimer = setTimeout(sendHeld, held.unfinished ? HOLD.unfinished : HOLD.talking);
+}
+
+function sendHeld() {
+  const { text, seconds } = held;
+  held = NOTHING;
+  api("POST", "/voice/command", { text, via: "mic", speech_seconds: seconds }).catch(() => {});
+}
+
+function setSpeaking(on) {
+  if (speaking === on) return;
+  speaking = on;
+  weigh();
+  if (state) render();
+}
 
 // The real microphone. A test (or another host) may provide its own as window.lurchMicFactory.
 async function realMic(onSentence, onSpeaking) {
@@ -301,7 +346,9 @@ async function realMic(onSentence, onSpeaking) {
   if (ctx.state === "suspended") await ctx.resume();
   const source = ctx.createMediaStreamSource(stream);
   const node = ctx.createScriptProcessor(4096, 1, 1);
-  const cut = sentenceCutter(ctx.sampleRate, (chunks) => onSentence(chunks, ctx.sampleRate), onSpeaking);
+  // while a task runs, a short "stop", "go" or "no" has to get through
+  const cut = sentenceCutter(ctx.sampleRate, (chunks) => onSentence(chunks, ctx.sampleRate), onSpeaking,
+                             () => state && state.running ? 0.2 : 0.35);
   node.onaudioprocess = (e) => cut(new Float32Array(e.inputBuffer.getChannelData(0)));
   source.connect(node); node.connect(ctx.destination);
   return () => { node.disconnect(); source.disconnect(); for (const t of stream.getTracks()) t.stop(); ctx.close(); };
@@ -331,6 +378,9 @@ async function startCapture() {
 function stopCapture() {
   if (capture) { try { capture(); } catch (err) { /* already closed */ } capture = null; }
   speaking = false;
+  listenings += 1;                                                           // words still being worked out start nothing now
+  held = NOTHING;
+  clearTimeout(holdTimer);
 }
 
 // The microphone is open only while the server says so and the owner hasn't just asked for it to be off.
@@ -377,6 +427,7 @@ window.lurchOpen = () => { hidden = false; away = { run: "", card: "" }; wantsKe
 window.lurchBubble = { view, encodeWav, sentenceCutter };
 
 $("stop").addEventListener("click", () => {
+  stopCapture();                                                                        // words still being worked out start nothing
   const stopped = api("POST", "/voice/stop", { listening: false }).catch(() => {});     // sent at once: a stop waits for nothing
   asking = Promise.all([asking, stopped]);
   askListening(false).catch(() => {});                                                  // an "on" still on its way ends here too

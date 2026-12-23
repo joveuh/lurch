@@ -1,5 +1,6 @@
 """Tests for the bubble work: listening, a sentence that joins a run, "you can stop", the pointer line,
 the shortcut setting and the bubble's page. Practice backend and stand-in servers only."""
+import io
 import json
 import os
 import shutil
@@ -9,7 +10,9 @@ import sys
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import urllib.parse
+import wave
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
@@ -82,6 +85,29 @@ class JoinTests(Base):
         self.assertEqual((run.joined, run.heard), (1, 1))
         self.assertNotIn("spoke again", self.engine.tools.execute(run, "see", {})["text"])   # said once
 
+    def test_a_sentence_that_comes_too_late_for_a_task_is_the_next_command(self):
+        # on 2026-12-22 the owner spoke while Claude was already writing its answer, and the sentence was lost
+        self.settings.update({"quick_commands": True})
+        self.model.script = [say("Found it.")]
+        act, let_go = self.backend.act, threading.Event()
+        self.backend.act = lambda *args, **kw: (let_go.wait(10), act(*args, **kw))[1]
+        self.engine.start("open Notes", via="mic")                           # a plain command: no model reads what comes now
+        self.assertIn("joined", self.engine.start("find my shopping list", via="mic"))
+        let_go.set()
+        self.wait_for(lambda: len(self.run_lines()) == 2, what="the second command to end")
+        first, second = self.run_lines()
+        self.assertEqual((first["command"], first["outcome"], first["joined"], first["missed"]), ("open Notes", "done", 0, 0))
+        self.assertEqual((second["command"], second["via"], second["outcome"]), ("find my shopping list", "mic", "done"))
+
+    def test_a_stop_drops_a_sentence_that_was_still_waiting(self):
+        self.model.script = [call("see"), say("Done.")]
+        self.slow_run()
+        self.engine.start("make it blue", via="mic")
+        self.engine.start("stop", via="mic")
+        self.wait_done()
+        time.sleep(0.3)
+        self.assertEqual([line["outcome"] for line in self.run_lines()], ["stopped"])
+
     def test_a_sentence_never_delivered_is_counted_as_missed(self):
         self.model.script = [say("Done.")]
         self.engine.start("open notes", via="mic")
@@ -103,8 +129,13 @@ class StopTests(Base):
         self.wait_done()
         return res
 
+    def test_words_with_a_stop_in_them_are_no_stop(self):
+        for said in ("and that's where the bus stop is", "don't stop", "no don't stop", "stop by the store", "wait"):
+            self.assertFalse(tv.is_stop_phrase(said), said)
+
     def test_you_can_stop_ends_the_run_as_stopped(self):
-        for phrase in ("Stop.", "You can stop.", "Thanks, you can stop."):
+        for phrase in ("Stop.", "You can stop.", "Thanks, you can stop.", "Stop, stop, stop!", "No, stop.",
+                       "Oh no, wait, stop it, stop it!"):
             with self.subTest(phrase=phrase):
                 self.hub.run = None
                 self.model.requests.clear()
@@ -147,14 +178,24 @@ class ListeningTests(Base):
         self.assertFalse(self.hub.listening)
 
     def test_listening_closes_itself_after_quiet_minutes(self):
-        self.settings.update({"listen_idle_minutes": 1})
+        self.settings.update({"mic_quiet_minutes": 1})
         self.hub.set_listening(True)
         self.assertTrue(self.hub.state()["listening"])
         self.hub.listen_since = time.time() - 61
         self.assertFalse(self.hub.state()["listening"])
 
+    def test_listening_goes_on_while_the_owner_reads_for_10_minutes(self):
+        path = Path(self.tmp) / "saved-before.json"            # a file from before holds the 3 minutes it used to be
+        path.write_text(json.dumps({"listen_idle_minutes": 3, "voice_confirm": False}))
+        saved = tv.Settings(path)
+        self.assertEqual((saved["mic_quiet_minutes"], saved["voice_confirm"]), (15, False))
+        self.hub.settings = saved
+        self.hub.set_listening(True)
+        self.hub.listen_since = time.time() - 10 * 60
+        self.assertTrue(self.hub.state()["listening"])
+
     def test_listening_stays_open_while_a_run_is_under_way(self):
-        self.settings.update({"listen_idle_minutes": 1})
+        self.settings.update({"mic_quiet_minutes": 1})
         self.model.delay = 0.4
         self.engine.start("open notes", via="mic")
         self.hub.set_listening(True)
@@ -413,6 +454,114 @@ class BuildTests(Base):
         self.assertIn("xcode-select --install", why)
 
 
+WAV = b"RIFF" + (36).to_bytes(4, "little") + b"WAVEfmt " + b"\0" * 40
+
+
+class HearingTests(Base):
+    """What the bubble's microphone hears: a sentence with a pause in it is 1 command, and nothing asks for typing."""
+
+    def setUp(self):
+        super().setUp()
+        self.words = []
+        self.engine.transcribe = lambda wav: self.words.pop(0)
+
+    def hear(self, said, before=None):
+        self.words.append(said)
+        headers = {"X-Lurch-Before": urllib.parse.quote(before)} if before else {}
+        status, body, _ = self.http("POST", "/voice/words", raw=WAV, headers=headers)
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def test_a_sentence_that_stops_in_the_middle_is_told_from_a_whole_one(self):
+        for text in ("All right. Open", "And", "Open the", "go to", "search for", "and then", "open", "please close", "log into",
+                     "I want you to open", "um", "open Chrome um", "turn on", "what is the", "Lurch, open", "find", "open Chrome,",
+                     "scroll to\u2026", "why don\u2019t you", "Why don't you Okay,", "can you", "could you search for?", "show me how to",
+                     "All right, Dirks, why don't you open Google Chrome and open?"):
+            self.assertTrue(tv.is_unfinished(text), text)
+        for text in ("minimize the Claude window.", "open Chrome and log into LinkedIn.com", "sign in", "log in", "zoom in",
+                     "turn it on", "go on", "leave it open", "what is this for", "Who is this from?", "scroll down", "press enter",
+                     "undo that", "the blue one", "no", "yes", "stop", "play", "send", "save", "call her", "find my notes",
+                     "\u00f6ffne den Browser", "abre la ventana", "why don't you open Notes?", "What can you do?", "Why?",
+                     "can you tell me what this is for?", "tell me who this is from"):
+            self.assertFalse(tv.is_unfinished(text), text)
+
+    def test_words_alone_start_nothing(self):
+        out = self.hear("open Safari")
+        self.assertEqual((out["heard"], out["unfinished"], out["now"]), ("open Safari", False, False))
+        self.assertGreaterEqual(out["seconds"], 0)
+        self.assertIsNone(self.hub.run)
+
+    def test_the_words_are_joined_to_the_ones_before(self):
+        out = self.hear("and log into LinkedIn, caf\u00e9 \U0001f600", before="Open Chr\u00f6me")
+        self.assertEqual(out["heard"], "Open Chr\u00f6me and log into LinkedIn, caf\u00e9 \U0001f600")
+        self.assertTrue(self.hear("um", before="open")["unfinished"])
+        self.assertEqual(self.hear("", before="open the")["heard"], "open the")            # a noise: what was held stays held
+
+    def test_a_stop_goes_alone_and_at_once(self):
+        out = self.hear("Stop.", before="go to the")
+        self.assertEqual((out["heard"], out["now"]), ("Stop.", True))
+
+    def test_a_lone_and_or_okay_is_no_command(self):
+        for text in ("And", "Okay.", "Hey Lurch", "Hey Lurge.", "Thank you.", "um", "Why don\u2019t you Okay,", "Can you"):
+            self.assertTrue(self.hear(text)["unfinished"], text)
+            self.assertEqual(self.engine.start(text, via="mic"), {"ignored": True}, text)
+        self.assertIsNone(self.hub.run)
+
+    def test_the_words_take_a_wav_and_a_token(self):
+        self.assertEqual(self.http("POST", "/voice/words", raw=b"no sound")[0], 400)
+        self.assertEqual(self.http("POST", "/voice/words", raw=WAV, token=False)[0], 403)
+
+    def test_a_spoken_answer_reaches_the_question_even_a_short_one(self):
+        self.model.script = [call("ask_user", question="This one?"), say("Done.")]
+        self.engine.start("pick one of them", via="mic")
+        self.wait_for(lambda: self.hub.run.question)
+        self.assertFalse(self.hear("okay")["unfinished"])                                # an answer now, not a stray word
+        self.engine.start("okay", via="mic")
+        self.wait_done()
+        self.assertIn("okay", json.dumps(self.model.requests[-1]))
+
+    def test_a_sentence_spoken_while_a_go_waits_joins_the_task_and_answers_nothing(self):
+        self.model.script = [call("see"), call("click", on="B2", label="Send"), say("Sent it.")]
+        self.engine.start("send the note", via="mic")
+        self.wait_for(lambda: self.hub.waiting_confirm(self.hub.run))
+        self.assertIn("joined", self.engine.start("change the title to Friday first", via="mic"))
+        self.assertTrue(self.hub.waiting_confirm(self.hub.run))                         # still waiting for a Go
+        self.assertTrue(self.hear("go")["now"])
+        self.engine.start("go", via="mic")
+        self.wait_done()
+        self.assertEqual([c[0] for c in self.backend.calls], ["click"])
+        self.assertIn("change the title to Friday first", json.dumps(self.model.requests[-1]))
+
+    def test_the_time_speech_to_text_took_is_kept_with_the_command(self):
+        for given, kept in ((0.41, 0.41), ("0.41", None), (True, None), (None, None)):
+            self.http("POST", "/voice/command", {"text": "which app is in front", "via": "mic", "speech_seconds": given})
+            self.wait_done()
+            self.assertEqual(self.run_lines()[-1]["speech_seconds"], kept, given)
+
+    def test_a_recording_gets_a_second_of_quiet_in_front(self):
+        def recording(rate=16000, channels=1, width=2, sound=b"\x01\x02" * 800):
+            out = io.BytesIO()
+            with wave.open(out, "wb") as f:
+                f.setnchannels(channels)
+                f.setsampwidth(width)
+                f.setframerate(rate)
+                f.writeframes(sound)
+            return out.getvalue()
+        for rate, channels in ((16000, 1), (48000, 2)):
+            with wave.open(io.BytesIO(tv.quiet_first(recording(rate, channels)))) as f:
+                self.assertEqual((f.getframerate(), f.getnchannels(), f.getsampwidth()), (rate, channels, 2))
+                sound = f.readframes(f.getnframes())
+            self.assertEqual(sound, b"\0" * (rate * channels * 2) + b"\x01\x02" * 800)
+        for left_alone in (recording(width=1), WAV, b"RIFF\0\0\0\0WAVE", b""):
+            self.assertEqual(tv.quiet_first(left_alone), left_alone)
+
+    def test_the_model_is_told_that_the_owner_speaks(self):
+        ask = next(t for t in tv.TOOLS if t["name"] == "ask_user")
+        self.assertIn("speaking", ask["description"])
+        self.assertIn("sounds closest", tv.SYSTEM_PROMPT)
+        self.assertNotIn("types it", tv.SYSTEM_PROMPT)
+
+
 class StandInServer:
     """Answers /voice/health the way a running Lurch server does, with the fields a test gives it."""
 
@@ -434,7 +583,7 @@ class StandInServer:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.server = tv.LocalServer(("127.0.0.1", 0), H)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

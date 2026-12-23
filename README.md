@@ -13,21 +13,22 @@ Lurch is a free Mac app that does what you say: you speak or type a task, and an
 
 It can:
 
-- Open an app, close a window, click buttons and links, choose menu items, scroll, press keys and type text.
+- Open an app or a web address, close a window, click buttons and links, choose menu items, scroll, press keys and type text.
+- Work in a web page: it lists the page's buttons, links and fields and presses them, in Chrome, Brave, Edge and Arc and in apps built on the same engine, such as Claude, Slack and VS Code. Those apps list nothing inside a page until a program asks, so Lurch asks the app in front before each look. They also let no program press what is on that list, so Lurch moves your mouse pointer there and clicks. Leave the mouse alone while it does.
 - Do a task with several steps, such as "open Notes, make a new note and type my shopping list".
 - Take another sentence while it works, such as "make it bold".
-- Run a plain command such as "open Safari" with no AI model at all.
+- Run a plain command such as "open Safari" or "go to example.com" with no AI model at all.
 - Work with a model on your own Mac, or with Claude.
 
 It can't:
 
 - **Promise to get it right.** AI models misread screens and press the wrong thing. Watch it, and start with tasks you can undo.
-- Use something it can't read by name. Games, drawings and some apps show macOS no names for their buttons.
+- Be sure of something it can't read by name. Games, drawings and some apps show macOS no names for their buttons. Lurch can click a spot in the picture there, and waits for your Go when nothing under the spot has a name.
 - Type a password or a card number, or look inside a password manager. It asks you to do that part.
 - Hold a spoken conversation. It can read its answers aloud, and that is all.
 - Work on anything but a Mac.
 
-Lurch is new. It has been built and used on 1 Mac, with an Apple chip and macOS 27. Its tests cover the safety checks, the pages and the talk with each model, and they use a pretend screen. Looking at a real screen and opening apps have worked. **A task of several steps, done by a model on a real screen from start to finish, has not been confirmed yet.** Start in [practice mode](#practice-mode).
+Lurch is new. It has been built and used on 1 Mac, with an Apple chip and macOS 27. Its tests cover the safety checks, the pages and the talk with each model, and they use a pretend screen. Looking at a real screen and opening apps have worked. In a test page in Brave, every click, typed word and scroll arrived, each exactly once, and so did a click on a spot in the picture. Other browsers haven't been tried that way yet. **A task of several steps, done by a model on a real screen from start to finish, has not been confirmed yet.** Start in [practice mode](#practice-mode).
 
 ## What you need
 
@@ -56,15 +57,14 @@ Lurch was last checked with Peekaboo 4.9.12, Claude Code 2.1.353 and Python 3.14
 
 ## Install it
 
-1. On this repository's page on GitHub, choose **Code** and copy the address.
-2. In Terminal, clone it and go into the folder:
+1. In Terminal, clone Lurch and go into its folder:
 
    ```bash
-   git clone <the address you copied> lurch
+   git clone https://github.com/joveuh/lurch.git
    cd lurch
    ```
 
-3. Install it:
+2. Install it:
 
    ```bash
    bash install.sh
@@ -145,13 +145,13 @@ python3 lurch.py bench --all
 
 **By typing:** open Lurch, type the task in the bubble and press Return.
 
-**By voice:** press **Control + Option + Space** and talk. When you pause for about a second, Lurch starts. It goes on listening, so your next sentence joins the task. Press the keys again to stop listening. You can change the keys in the settings, under General.
+**By voice:** press **Control + Option + Space** and talk. When you stop talking, Lurch starts. You can pause in the middle: after "open the", it waits a few seconds for the rest. It goes on listening, so your next sentence joins the task, and when it asks you something, you say the answer. Press the keys again to stop listening. You can change the keys in the settings, under General.
 
 - To stop a task, say "stop" or click the round black button. The X only hides the bubble and turns the microphone off, and the task goes on.
 - When a step waits for you, click **Go** or **No** in the bubble. You can say "go" or "no" for steps that don't pay or delete.
 - After a task works, say "save that as standup". "Run standup" does it again with no model.
 
-These run at once, with no model: "open Safari", "close the settings window", "scroll down", "press escape", "type hello" and "click New Note".
+These run at once, with no model: "open Safari", "open Chrome", "show me Brave", "minimize the Claude window", "hide Notes", "close the settings window", "scroll down", "press escape", "type hello" and "click New Note". When speech to text spells an open app's name its own way ("clawed" for Claude), Lurch still shows, minimizes or hides it. "Minimize it" and "hide this" mean the window in front. Closing a window needs the exact name.
 
 [docs/commands.md](docs/commands.md) lists the Terminal commands, and says how to give tasks through Handy from any app.
 
@@ -186,7 +186,7 @@ What leaves your Mac depends on the model:
 | Claude | Your words, the screen list and pictures | Anthropic |
 
 - **Your words** are the task and, if you gave another one in the last 3 minutes, that task and its answer.
-- **The screen list** is the names of the buttons and fields in the window in front, with the text in them.
+- **The screen list** is the names of the buttons and fields in the window in front, with the text in them. In a web page that means the page too: its links, buttons, fields and text, such as your messages or your feed.
 - **A picture** of that window goes along each time Lurch looks, which is after almost every step. With Claude you can't turn the pictures off.
 - So anything you can read in that window can be sent, private messages included. Close what you don't want read, or use a model on your Mac.
 - Your voice is turned into words on your Mac by Handy. If you set up another speech program, its own rules apply.
@@ -209,15 +209,17 @@ To remove everything, quit Lurch, then delete the app, `~/.lurch` and `~/.peekab
 
 ## Safety
 
-Lurch can press anything it can read by name in the window in front, choose any menu item there, open any app, and close any app's front window. These checks run before each step, whatever the model wants.
+Lurch can press anything it can read by name in the window in front, choose any menu item there, open any app or web address, close or minimize any app's front window, and hide any app. These checks run before each step, whatever the model wants.
+
+A mouse click lands on whatever lies on top. So right before one, Lurch asks macOS what is at that point, and it clicks nothing when another window covers it, the page has moved, or a button is there that it hasn't read yet. When its own bubble is in the way, the bubble steps aside for that moment.
 
 ### What waits for your Go
 
-- Buttons and menu items with a word such as send, submit, book, pay, buy, delete, remove, post, confirm, sign or quit in the name.
-- A button with no name it can read.
+- Buttons and menu items with a word such as send, submit, book, pay, buy, delete, remove, post, invite, confirm, sign or quit in the name, and a button called Connect on a web page. When you say Go to an invitation, that covers the "Send without a note" that comes right after it. A click on a word or a picture inside such a button waits too.
+- A button with no name it can read, or a spot in the picture where nothing has a name.
 - Return in Messages, Mail, Slack and other chat apps, in a web form, and in a code editor.
 - The Delete key in Mail, Photos, Finder and similar apps, and keys such as Command + Q.
-- Every step in System Settings, Terminal, Script Editor, Automator, Shortcuts and Disk Utility. The 1 exception is closing the System Settings window, because that changes no setting.
+- Every step in System Settings, Terminal, Script Editor, Automator, Shortcuts and Disk Utility. The 1 exception is closing, minimizing or hiding System Settings, because that changes no setting.
 - Typing in a window with a password field, unless the cursor is clearly in another field.
 - Going past 40 actions or 5 minutes on 1 task.
 
@@ -227,7 +229,7 @@ Paying, buying and deleting need a click on Go. A spoken yes isn't enough. If no
 
 - Type into a password or card field.
 - Look at or touch Passwords, Keychain Access, 1Password, Bitwarden, Dashlane or LastPass.
-- Press the buttons in its own window, so a model can't give itself a Go. It can only close that window.
+- Press the buttons in its own window, so a model can't give itself a Go. It can only close, minimize or hide that window.
 
 ### Let a web page use Lurch
 
@@ -247,7 +249,7 @@ To take the page off the list, make it `[]` again.
 
 ### What the checks can't catch
 
-They read names. A button called "Continue" that places an order looks harmless, and Lurch will press it. A web page can also hold text written to trick an AI model. Turn auto mode off for anything that matters, and don't leave Lurch working alone on accounts you care about.
+They read names. A button called "Continue" that places an order looks harmless, and Lurch will press it. A web page can also hold text written to trick an AI model. The model is told to follow no instruction it finds on the screen, and that is no guarantee. Turn auto mode off for anything that matters, and don't leave Lurch working alone on accounts you care about.
 
 You can change the words and the apps in these lists. [docs/settings.md](docs/settings.md#safety) says how. To report a security problem, read [SECURITY.md](SECURITY.md).
 

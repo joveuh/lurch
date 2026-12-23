@@ -150,7 +150,7 @@ class ModelTests(Close):
         self.assertEqual(self.closed(), ["Google Chrome"])                            # and the records hold its full name
         self.assertEqual(self.log_lines()[-1]["target"], "Google Chrome")
         self.assertEqual(self.last_tool_results()[1], "No open app is called Chat. These are open: "
-                         "Notes, Safari, System Settings, Google Chrome, ChatGPT.")
+                         "Notes, Safari, System Settings, Claude, Brave Browser, Google Chrome, ChatGPT.")
 
     def test_a_name_that_fits_two_apps_is_not_guessed_at(self):
         self.backend.open.update({"Google Chrome": 1, "Google Drive": 1})
@@ -182,7 +182,8 @@ class ModelTests(Close):
         results = self.last_tool_results()
         self.assertIn("Keychain is off limits", results[0])
         self.assertIn("1Password 7 is off limits", results[1])
-        self.assertEqual(results[2], "No open app is called Nothing. These are open: Notes, Safari, System Settings.")
+        self.assertEqual(results[2], "No open app is called Nothing. These are open: Notes, Safari, System Settings, "
+                                     "Claude, Brave Browser.")
         self.assertEqual((listed, self.closed()), ([], []))
 
     def test_only_an_everyday_name_is_taken(self):
@@ -347,6 +348,19 @@ WINDOWS_PEEKABOO = textwrap.dedent('''\
         os.replace(folder + "/mac.new", folder + "/mac.json")
         time.sleep(4)
         answer({"action": "close", "success": True})
+    if args[:2] in (["window", "minimize"], ["app", "hide"]):
+        for pid, rows in mac["windows"].items():
+            for w in rows:
+                gone = w["window_id"] == int(args[3]) if args[0] == "window" else pid == args[args.index("--pid") + 1]
+                if gone and not mac.get("stays"):
+                    w["is_on_screen"] = False
+        if mac.get("stays"):
+            answer(code="INTERACTION_FAILED", mutation_dispatched=True, retry_safe=False, message="It stayed")
+        with open(folder + "/mac.new", "w") as fh:
+            json.dump(mac, fh)
+        os.replace(folder + "/mac.new", folder + "/mac.json")
+        time.sleep(4)
+        answer({"success": True})
 ''')
 
 
@@ -356,7 +370,8 @@ def row(number, index, shown=True, key=None, front=None, subrole="AXStandardWind
     return out
 
 
-class WindowPeekabooTests(Close):
+class WindowStandIn(Close):
+    """The real backend against the stand-in above. It holds no tests, so others can build on it."""
     SETTINGS = 67767
 
     def setUp(self):
@@ -383,6 +398,8 @@ class WindowPeekabooTests(Close):
     def argv(self):
         return [json.loads(line) for line in (self.folder / "calls.log").read_text().splitlines()]
 
+
+class WindowPeekabooTests(WindowStandIn):
     def close(self, app):
         self.run_with(call("close_window", app=app), say("ok"))
         return self.last_tool_results()[0]

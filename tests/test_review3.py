@@ -390,6 +390,55 @@ class StepAsideTests(Gate):
         self.wait_done()
         self.assertEqual(self.backend.stepped_aside, 1)
 
+    def test_the_desktop_app_leaves_its_window_behind(self):
+        """The bubble shows the question and the answer, so its settings window never covers the work again."""
+        self.engine.app_key = "the desktop app started this server"
+        self.backend.app, self.backend.behind = tv.OWN_NAME, "Notes"
+        self.model.script = [call("see"), call("click", on="B2", label="Send"), say("Sent.")]
+        self.engine.start("send it", via="mic")
+        card = self.confirm()
+        self.assertEqual(self.backend.app, "Notes")
+        self.hub.answer(card["id"], "go")
+        self.wait_done()
+        self.assertEqual((self.backend.stepped_aside, self.backend.activated, self.backend.app), (1, [], "Notes"))
+
+    def moving_only_once(self, ready):
+        """Make the move aside wait until `ready`, and note that it was made."""
+        plain, moved = self.backend.step_aside, []
+
+        def step_aside():
+            self.wait_for(ready, what="what comes before the move is over")
+            plain()
+            moved.append(True)
+        self.backend.step_aside = step_aside
+        return moved
+
+    def test_the_model_has_its_words_while_the_window_moves_aside(self):
+        moved = self.moving_only_once(lambda: self.model.requests)
+        self.model.script = [call("see"), say("ok")]
+        self.engine.start("what is on my screen?")
+        self.wait_done()
+        self.assertEqual(moved, [True])
+        self.assertIn("Frontmost app: Notes", self.last_tool_results()[0])          # and no step comes before it
+
+    def test_a_plain_command_waits_for_the_move(self):
+        self.settings.update({"quick_commands": True})
+        began = time.time()
+        moved = self.moving_only_once(lambda: time.time() - began > 0.3)
+        self.engine.start("scroll down")
+        self.wait_done()
+        self.assertEqual((moved, self.model.requests), ([True], []))
+        self.assertEqual(self.log_lines()[-1]["target"], "down in Notes")
+
+    def test_a_move_that_breaks_does_not_end_the_command(self):
+        def broken():
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "an odd byte from the screen tool")
+        self.backend.step_aside = broken
+        self.model.script = [say("All done.")]
+        self.engine.start("hello")
+        self.wait_done()
+        self.assertEqual(self.cards()[-1]["text"], "All done.")
+
     def test_listing_saved_commands_touches_no_other_app(self):
         self.engine.start("list my saved commands")
         self.wait_done()

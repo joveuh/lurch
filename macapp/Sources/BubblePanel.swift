@@ -32,6 +32,7 @@ final class BubblePanel: NSPanel {
     }
 
     var wantsKeys = false
+    var aside = false       // next to where it belongs, while Lurch clicks on something under it
     var places = Places()
     var pointer = { NSEvent.mouseLocation }     // the self-test moves a pointer of its own,
     var toPage: ((NSEvent) -> Void)?            // and counts what would reach the page
@@ -49,6 +50,7 @@ final class BubblePanel: NSPanel {
         level = .floating
         isFloatingPanel = true
         hidesOnDeactivate = false
+        canHide = false                         // "Hide Others" must never hide that the microphone is on
         becomesKeyOnlyIfNeeded = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         isOpaque = false
@@ -70,7 +72,11 @@ final class BubblePanel: NSPanel {
         size = newSize ?? size
         guard let main = NSScreen.main?.visibleFrame else { return }
         let screens = NSScreen.screens.map { BubblePosition.Screen(whole: $0.frame, usable: $0.visibleFrame) }
-        let wanted = position.frame(for: size, screens: screens, main: main)
+        var wanted = position.frame(for: size, screens: screens, main: main)
+        if aside {          // it stays on the screen: macOS can suspend a hidden page, and its microphone with it
+            let screen = screens.first { $0.whole.contains(NSPoint(x: wanted.midX, y: wanted.midY)) }?.usable ?? main
+            wanted.origin.x += wanted.midX > screen.midX ? -wanted.width : wanted.width
+        }
         if frame != wanted { setFrame(wanted, display: true) }
     }
 

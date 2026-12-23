@@ -23,6 +23,9 @@ let release
 const held = new Promise((r) => { release = r })
 const LATE = 300                 // ms: every "microphone off" the page sends reaches the server this late
 const NEWS = 100                 // ms: and every state the page waits for reaches it this late, as on a slow Mac
+const HOLD = { talking: 900, unfinished: 700 }      // ms: shorter than the page's own, so the test doesn't sit and wait
+const sent = []                  // the commands the page sent, in order
+let heard = 0                    // how many recordings have come back as words
 dom = await JSDOM.fromURL(base + '/bubble', {
   runScripts: 'dangerously',
   pretendToBeVisual: true,
@@ -30,10 +33,13 @@ dom = await JSDOM.fromURL(base + '/bubble', {
     window.fetch = async (url, opts) => {
       if (String(url).includes('/voice/state') && !window.__released) await held      // "Connecting" until the first answer
       if (String(url).includes('/voice/listening') && opts.body.includes('false')) await new Promise((r) => setTimeout(r, LATE))
+      if (String(url).endsWith('/voice/command')) sent.push(JSON.parse(opts.body))
       const answer = await fetch(new URL(url, base), opts)
+      if (String(url).endsWith('/voice/words')) heard += 1
       if (String(url).includes('since=')) await new Promise((r) => setTimeout(r, NEWS))
       return answer
     }
+    window.lurchHold = HOLD
     window.webkit = { messageHandlers: { lurchSize: { postMessage: (m) => sizes.push(m) }, lurch: { postMessage: (m) => asked.push(m) } } }
     window.lurchMicFactory = async (onSentence, onSpeaking) => {
       mic.starts += 1
@@ -77,10 +83,13 @@ const checkPlaces = (state) => {
   assert.ok(last.shapes.length >= 1)
 }
 const looksClosable = (state) => { closer(state); checkPlaces(state) }
-const say = (text) => {
+const say = async (text) => {
+  const before = heard
   writeFileSync(saidFile, text)
   mic.onSentence([new Float32Array(8000).fill(0.2)], 16000)
+  await waitFor('"' + text + '" to be heard', () => heard === before + 1)
 }
+const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // 1. connecting, until the server has answered
 assert.equal(label(), 'Connecting')
@@ -127,6 +136,13 @@ assert.equal(sizes.at(-1).visible, true)
 assert.equal(sizes.at(-1).keys, false)                                     // it never asks for the keyboard while listening
 assert.ok(Number.isFinite(sizes.at(-1).width) && Number.isFinite(sizes.at(-1).height))     // jsdom has no layout: real sizes are checked on a screenshot
 assert.equal((await api('GET', '/voice/state')).listening, true)
+// a mouse click on something under the bubble: its window is told to step aside, and nothing else about it changes
+const settled = sizes.at(-1)
+assert.equal(settled.aside, false)
+dom.window.eval('state.bubble_aside = true; tellWindow()')
+assert.deepEqual({ ...sizes.at(-1) }, { ...settled, aside: true })
+dom.window.eval('state.bubble_aside = false; tellWindow()')
+assert.deepEqual(sizes.at(-1), settled)
 // the 2 closes just before it were sent late, and neither may end the listening that was asked for after them
 await new Promise((r) => setTimeout(r, 2 * LATE + 200))
 assert.equal(label(), 'Listening', 'a close that arrived late ended the listening')
@@ -156,7 +172,7 @@ mic.onSpeaking(false)
 await waitFor('the title again', () => label() === 'Find a contour pillow')
 
 // 7. a sentence joins the run
-say('only the ones under 40 dollars')
+await say('only the ones under 40 dollars')
 await waitFor('the sentence to join', async () => (await api('GET', '/voice/state')).run.heard === 1)
 
 // 8. the step that waits for a Go shows its question with Go and No in the bubble
@@ -164,6 +180,7 @@ await waitFor('the Go question', () => label() === 'Waiting for your Go')
 assert.equal(mode(), 'waiting')
 const card = await waitFor('the card', () => $$('.card.confirm')[0])
 assert.equal(card.querySelector('.text').textContent, 'Click "Send" in Notes?')
+assert.equal(card.querySelector('.note').textContent, 'Click, or say \u201cgo\u201d or \u201cno\u201d.')
 assert.deepEqual($$('.card.confirm button[data-reply]').map((b) => b.textContent), ['Go', 'No'])
 assert.equal(sizes.at(-1).visible, true)
 assert.equal(sizes.at(-1).keys, false)                                     // a Go is clicked or spoken, never typed
@@ -191,7 +208,7 @@ assert.equal(mic.stops, 1)
 looksClosable('an answer')
 
 // 10. "thanks, you can stop" closes the microphone, and the bubble goes back to 1 input line
-say('Thanks, you can stop.')
+await say('Thanks, you can stop.')
 await waitFor('the idle line', () => mode() === 'idle' && mic.stops === 2)
 assert.equal(shown($('#by')), false)
 assert.equal(shown($('#line')), true)
@@ -209,8 +226,11 @@ await dom.window.lurchHotkey()
 await waitFor('Listening again', () => label() === 'Listening' && mic.starts === 3)
 click($('#stop'))
 await waitFor('the microphone to close', () => mic.stops === 3)
-await dom.window.lurchHotkey()
-await waitFor('Listening a third time', () => mic.starts === 4)
+const pressed = dom.window.lurchHotkey()
+dom.window.eval('take({ ...state, listening: true })')                      // a state from before the click arrives late, as on a slow Mac
+await pressed
+await waitFor('Listening a third time', () => label() === 'Listening' && mic.starts === mic.stops + 1)
+Object.assign(mic, { starts: 4, stops: 3 })                                // that state may have opened it once more, for a moment
 click(closer('Listening'))
 await waitFor('the bubble to hide', () => sizes.at(-1).visible === false)
 await waitFor('listening to be off', async () => !(await api('GET', '/voice/state')).listening)
@@ -241,6 +261,143 @@ await Promise.all([dom.window.lurchHotkey(), dom.window.lurchHotkey()])
 assert.equal((await api('GET', '/voice/state')).listening, false)
 assert.equal(sizes.at(-1).visible, false)
 assert.deepEqual([mic.starts, mic.stops], [5, 5])
+
+// 12a2. a task that was spoken is spoken to all the way: its question has no box to type in, and the microphone stays open
+const latest = async () => (await api('GET', '/voice/state')).run
+const ended = (command) => waitFor(command + ' to end', async () => {
+  const now = await api('GET', '/voice/state')
+  return now.run.text === command && !now.running
+})
+const clear = async () => {
+  for (const c of (await api('GET', '/voice/state')).cards) await api('POST', `/voice/cards/${c.id}/dismiss`, {})
+  await waitFor('no cards', () => $$('.card').length === 0)
+}
+await dom.window.lurchHotkey()
+await waitFor('Listening for a spoken task', () => label() === 'Listening' && mic.starts === 6)
+await clear()
+await say('ask me something')
+await waitFor('the spoken task\'s question', () => $$('.card.question').length === 1)
+assert.equal($$('.card.question input, .card.question .acts').length, 0, 'a spoken task asks for typing')
+assert.equal(label(), 'Listening')                                          // it says that it hears, not that it waits
+assert.equal(mode(), 'listening')
+assert.equal(sizes.at(-1).keys, false)                                     // and never takes the keyboard
+looksClosable('a spoken question')
+await say('blue')
+await ended('ask me something')
+await waitFor('its answer', () => $$('.card.answer').length === 1)
+assert.equal($('.card.answer .text').textContent, 'You said blue.')
+assert.deepEqual(sent.slice(-2).map((c) => [c.text, c.via]), [['ask me something', 'mic'], ['blue', 'mic']])
+assert.ok(sent.at(-1).speech_seconds > 0)
+assert.equal(label(), 'Listening')
+
+// with the bubble closed, the question comes back with a button that opens the microphone, and still nothing to type in
+await clear()
+await say('ask me something')
+await waitFor('the task to start', async () => (await api('GET', '/voice/state')).running)
+click(closer('a spoken task'))
+const speak = await waitFor('the button to answer', () => $$('.card.question .acts button')[0])
+assert.equal(sizes.at(-1).visible, true)
+assert.equal(label(), 'Waiting for your answer')
+assert.equal(speak.textContent, 'Speak your answer')
+assert.equal($$('.card.question input').length, 0)
+assert.equal(sizes.at(-1).keys, false)
+looksClosable('a spoken question with the microphone off')
+click(speak)
+await waitFor('the microphone to open again', () => label() === 'Listening' && mic.starts === 7)
+assert.equal($$('.card.question .acts').length, 0)
+await say('blue')
+await ended('ask me something')
+
+// 12a3. a pause in the middle of a sentence: the pieces go out as 1 command, once the sentence is whole
+await clear()
+let before = sent.length
+await say('Please find')
+await say('something and')
+await pause(HOLD.unfinished / 2)
+assert.equal(sent.length, before, 'half a sentence was sent')
+await say('then stop talking about it')
+await waitFor('the whole sentence', () => sent.length === before + 1)
+assert.equal(sent.at(-1).text, 'Please find something and then stop talking about it')
+await ended(sent.at(-1).text)
+
+// the rest never comes: what was said goes out as it is, after the wait
+before = sent.length
+await say('All right. Open')
+await pause(HOLD.unfinished / 2)
+assert.equal(sent.length, before)
+await waitFor('half a sentence, after the wait', () => sent.length === before + 1)
+assert.equal(sent.at(-1).text, 'All right. Open')
+await ended('All right. Open')
+
+// speaking again before the words are worked out: they wait for the rest, and a knock on the desk ends that wait
+before = sent.length
+mic.onSpeaking(true)
+await say('open Safari')
+await pause(HOLD.talking / 3)
+assert.equal(sent.length, before, 'words were sent while the owner was still talking')
+await say('and go to the news')
+mic.onSpeaking(false)
+await waitFor('both parts', () => sent.length === before + 1)
+assert.equal(sent.at(-1).text, 'open Safari and go to the news')
+await ended('open Safari and go to the news')
+
+// but not for ever: with noise that never ends, a whole sentence goes out all the same
+before = sent.length
+mic.onSpeaking(true)
+await say('what time is it')
+await waitFor('the sentence, over the noise', () => sent.length === before + 1)
+mic.onSpeaking(false)
+await ended('what time is it')
+
+// a lone "and" is no command, and a stop doesn't wait behind words that are held
+before = (await latest()).id
+await say('And')
+await pause(HOLD.unfinished + 300)
+assert.equal((await latest()).id, before, '"And" ran as a command')
+await say('go to the')
+await say('stop')
+await waitFor('the microphone to close on "stop"', () => mode() === 'idle' && mic.stops === 7)
+assert.equal(sent.at(-1).text, 'stop')
+await pause(HOLD.unfinished + 300)
+assert.equal((await latest()).id, before, 'the words before the stop still ran')
+
+// closing the bubble drops what was held
+await dom.window.lurchHotkey()
+await waitFor('Listening once more', () => label() === 'Listening' && mic.starts === 8)
+before = sent.length
+await say('open the')
+click(closer('held words'))
+await pause(HOLD.unfinished + 300)
+assert.equal(sent.length, before, 'words were sent after the bubble was closed')
+await clear()
+
+// and so does the stop button, for words that are still being worked out when it is clicked
+await dom.window.lurchHotkey()
+await waitFor('Listening before the stop button', () => label() === 'Listening' && mic.starts === 9)
+before = sent.length
+const late = say('open Safari')
+click($('#stop'))
+assert.equal(mic.stops, 9, 'the microphone is still open after the stop button')
+await late
+await pause(300)
+assert.equal(sent.length, before, 'words were sent after the stop button')
+await waitFor('the stop to reach the server', async () => !(await api('GET', '/voice/state')).listening)
+await clear()
+
+// 12a4. the cutter: half a second of quiet ends a piece, the piece is handed over before "not speaking" is said, and a
+// short word counts only while a task runs
+const pieces = (loudFor, shortest) => {
+  const log = [], rate = 48000, size = 4096
+  const cut = dom.window.lurchBubble.sentenceCutter(rate, (c) => log.push(['piece', c.length]), (on) => log.push(['speaking', on]), shortest)
+  const feed = (seconds, level) => { for (let at = 0; at < seconds; at += size / rate) cut(new Float32Array(size).fill(level)) }
+  feed(1, 0.001); feed(loudFor, 0.2); feed(0.4, 0.001)
+  const early = log.length
+  feed(0.3, 0.001)
+  return { early, log: log.map(([what, value]) => what === 'piece' ? what : what + ' ' + value) }
+}
+assert.deepEqual(pieces(1), { early: 1, log: ['speaking true', 'piece', 'speaking false'] })
+assert.deepEqual(pieces(0.25).log, ['speaking true', 'speaking false'])
+assert.deepEqual(pieces(0.25, () => 0.2).log, ['speaking true', 'piece', 'speaking false'])
 
 // 12b. closed during a task: the task goes on, and the bubble comes back by itself with its question
 await api('POST', '/voice/command', { text: 'ask me something', via: 'typed' })

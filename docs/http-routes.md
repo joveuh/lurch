@@ -15,7 +15,8 @@ A route marked "token" needs the `X-Lurch-Token` header. The token is in `~/.lur
 | `GET /voice/speech-models` | The speech models Handy knows | token |
 | `GET /voice/stats`, `/voice/saved`, `/voice/activity` | The tables on the page | token |
 | `POST /voice/command` | A typed command | token |
-| `POST /voice/speech` | A recording to turn into words | token |
+| `POST /voice/speech` | A recording to turn into words and run as a command | token |
+| `POST /voice/words` | A recording to turn into words only. The bubble joins the parts of a sentence and sends the command itself | token |
 | `POST /voice/audio` | A recording for the model itself | token |
 | `POST /voice/transcript` | Words from Handy | token |
 | `POST /voice/listening`, `/voice/handy/listen` | Starts or stops listening | token |

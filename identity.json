@@ -3,5 +3,6 @@
   "bundle_id": "local.lurch",
   "executable": "Lurch",
   "home_folder": ".lurch",
-  "legacy_home_folders": [".tars-voice"]
+  "legacy_home_folders": [".tars-voice"],
+  "homepage": "https://github.com/joveuh/lurch"
 }

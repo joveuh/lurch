@@ -35,9 +35,9 @@ TASKS = [
     {"name": "1 look", "say": "Which buttons can you see on my screen?",
      "ok": lambda line, answer, log: line["looks"] >= 1 and "new note" in answer.lower()},
     {"name": "3 steps", "say": "Open Safari, click the address bar and type example.com.",
-     "ok": lambda line, answer, log: steps(log) == [
-         ("open_app", "Safari"), ("click", "Address and search bar in Safari"),
-         ("type_text", "11 characters in Safari")]},
+     "ok": lambda line, answer, log: steps(log) in [        # the shortcut does what a click there does
+         [("open_app", "Safari"), there, ("type_text", "11 characters in Safari")]
+         for there in (("click", "Address and search bar in Safari"), ("hotkey", "cmd,l in Safari"))]},
 ]
 
 
