@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en" data-app="__APP_NAME__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__APP_NAME__ bubble</title>
+<style>
+  /* The bubble is a small window over every app, so it is always light and see-through around the shapes. */
+  :root { color-scheme: only light; --ink: #14161a; --mute: #5b6068; --line: #e3e6ea; --blue: #7fb2ea; --blue-deep: #4f8fd6;
+          --bad: #b3261e; --bad-wash: #fdecea; --warn-wash: #fff4d6; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: transparent; }
+  /* pressing on a shape and moving drags the whole bubble (the window does the moving), so no text is ever selected */
+  body { -webkit-user-select: none; user-select: none; cursor: default; }
+  .mark, .pill, .line, .card { cursor: grab; }
+  input { -webkit-user-select: text; user-select: text; cursor: text; }
+  body { padding: 12px; width: max-content; max-width: 360px; font: 15px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: var(--ink); }
+  .bubble { display: flex; flex-direction: column; align-items: center; gap: 8px; width: max-content; max-width: 336px; }
+
+  .markwrap { position: relative; width: 56px; height: 56px; }
+  .mark { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center;
+          background: radial-gradient(circle at 35% 30%, #cfe4fb 0%, var(--blue) 55%, var(--blue-deep) 100%);
+          box-shadow: 0 4px 14px rgba(40, 80, 140, .28); transition: opacity .15s; }
+  .mark svg { width: 28px; height: 28px; }
+  .mark.dim { opacity: .45; }
+  .bubble[data-mode="working"] .mark, .bubble[data-mode="titled"] .mark { animation: breathe 1.6s ease-in-out infinite; }
+  @keyframes breathe { 50% { transform: scale(.94); } }
+  @media (prefers-reduced-motion: reduce) { .bubble .mark { animation: none !important; } }
+  .close { position: absolute; z-index: 1; top: -4px; left: -4px; width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1px solid var(--line);
+           background: #fff; color: var(--mute); cursor: pointer; display: grid; place-items: center;
+           box-shadow: 0 1px 4px rgba(0, 0, 0, .2); }
+  .close:hover { background: #eef0f3; color: var(--ink); }
+  .cross { width: 10px; height: 10px; stroke: currentColor; stroke-width: 2; stroke-linecap: round; fill: none; }
+
+  .pill { display: flex; align-items: center; gap: 12px; background: #fff; border-radius: 999px; padding: 7px 7px 7px 18px;
+          min-height: 44px; box-shadow: 0 4px 16px rgba(0, 0, 0, .18); font-weight: 600; font-size: 15px; }
+  .pill.nostop { padding-right: 18px; }
+  .pill.error { background: var(--bad-wash); color: var(--bad); }
+  .pill .words { display: flex; flex-direction: column; min-width: 0; }
+  .pill .label { overflow-wrap: anywhere; }
+  .pill .by { color: var(--mute); font-size: 12px; font-weight: 500; line-height: 1.25; overflow-wrap: anywhere; }
+  .stopbtn { flex: none; width: 30px; height: 30px; padding: 0; border-radius: 50%; border: none; background: #111; cursor: pointer; display: grid; place-items: center; }
+  .stopbtn::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: #fff; }
+  .setupbtn { flex: none; font: inherit; font-size: 13px; font-weight: 600; border-radius: 999px; border: 1px solid var(--line);
+              background: #fff; color: var(--ink); padding: 6px 12px; cursor: pointer; }
+  /* while a question waits, its Go (or Answer) is the one loud button, so the stop button goes quiet */
+  .bubble[data-mode="waiting"] .stopbtn { background: #fff; box-shadow: inset 0 0 0 2px #111; }
+  .bubble[data-mode="waiting"] .stopbtn::before { background: #111; }
+
+  .line { display: flex; align-items: center; gap: 8px; background: #fff; border-radius: 999px; padding: 6px 6px 6px 18px; width: 300px;
+          box-shadow: 0 4px 16px rgba(0, 0, 0, .18); }
+  .line input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; font: inherit; font-weight: 500; color: var(--ink); }
+  .line input::placeholder { color: var(--ink); opacity: .85; font-weight: 600; }
+  .micbtn, .hidebtn { flex: none; width: 34px; height: 34px; padding: 0; border-radius: 50%; border: none; background: transparent; cursor: pointer; display: grid; place-items: center; }
+  .hidebtn { width: 28px; height: 28px; margin-left: -6px; color: var(--mute); }
+  .micbtn:hover, .hidebtn:hover { background: #eef0f3; }
+  .hidebtn:hover { color: var(--ink); }
+  .hidebtn .cross { width: 12px; height: 12px; }
+  .micbtn svg { width: 20px; height: 20px; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--blue-deep); outline-offset: 2px; }
+
+  .cards { display: flex; flex-direction: column; gap: 8px; width: 320px; }
+  .card { position: relative; background: #fff; border-radius: 16px; padding: 12px 14px; box-shadow: 0 4px 16px rgba(0, 0, 0, .18);
+          font-size: 14px; border-left: 4px solid var(--blue-deep); }
+  .card.confirm, .card.question { background: var(--warn-wash); border-left-color: #b8860b; }
+  .card.error { background: var(--bad-wash); border-left-color: var(--bad); }
+  .card .text { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 22px; }
+  .card .x { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; padding: 0; border: none; border-radius: 50%; background: transparent; color: var(--mute); cursor: pointer; display: grid; place-items: center; }
+  .card .x:hover { background: rgba(0, 0, 0, .06); color: var(--ink); }
+  .card .acts { display: flex; gap: 8px; margin-top: 10px; }
+  .card .acts button, .card .acts input { font: inherit; font-weight: 600; border-radius: 999px; border: 1px solid var(--line); background: #fff; padding: 6px 16px; cursor: pointer; color: var(--ink); }
+  .card .acts button.primary { background: #111; border-color: #111; color: #fff; }
+  .card .acts input { flex: 1; min-width: 0; font-weight: 500; cursor: text; }
+  .card .acts input::placeholder { color: var(--mute); opacity: 1; }
+  .card .note { margin-top: 6px; color: var(--mute); font-size: 12px; }
+</style>
+</head>
+<body>
+<main id="bubble" class="bubble" data-mode="connecting">
+  <div class="markwrap" id="markwrap">
+    <button class="close" id="close" type="button" aria-label="Close the bubble"><svg class="cross" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8"/></svg></button>
+    <div class="mark" id="mark" aria-hidden="true">
+      <svg viewBox="0 0 28 28" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="M5 12v4M10 8v12M15 4v20M20 8v12M25 12v4"/></svg>
+    </div>
+  </div>
+  <div class="pill" id="pill" role="status" aria-live="polite">
+    <span class="words"><span class="label" id="label">Connecting</span><span class="by" id="by" hidden></span></span>
+    <button class="setupbtn" id="setup" type="button" hidden>Set Up Permissions…</button>
+    <button class="stopbtn" id="stop" type="button" aria-label="Stop"></button>
+  </div>
+  <form class="line" id="line" hidden>
+    <input id="text" type="text" placeholder="Control computer" aria-label="Type a task for __APP_NAME__" autocomplete="off">
+    <button class="micbtn" id="mic" type="button" aria-label="Listen: start the microphone">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#14161a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+    </button>
+    <button class="hidebtn" id="hide" type="button" aria-label="Close the bubble"><svg class="cross" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8"/></svg></button>
+  </form>
+  <div class="cards" id="cards"></div>
+</main>
+
+<script>
+const TOKEN = "__LURCH_TOKEN__";
+const $ = (id) => document.getElementById(id);
+const loadedAt = Date.now();
+let state = null, seq = 0, hidden = true, speaking = false, micError = "", capture = null, capturing = false, answerDraft = "", wantsKeys = false;
+let away = { run: "", card: "" };       // the task and the waiting question that were on screen when the owner closed the bubble
+let micTimer = 0;
+const app = window.webkit?.messageHandlers?.lurch;     // there only inside the desktop app, which has the setup window
+const openSetup = () => app.postMessage({ action: "openSetup" });
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { "X-Lurch-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.message || data.error || "Request failed"), { data });
+  return data;
+}
+
+function el(tag, attrs = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids) node.append(kid);
+  return node;
+}
+
+// ---- what the bubble says: one place decides the mode and the words
+function view() {
+  if (!state) return { mode: "connecting", label: "Connecting", stop: false };
+  const waiting = state.cards.find((c) => c.waiting);
+  if (micError) return { mode: "error", label: micError, stop: false };
+  if (state.running) {
+    if (waiting) return { mode: "waiting", label: waiting.kind === "confirm" ? "Waiting for your Go" : "Waiting for your answer", stop: true };
+    if (state.listening && speaking) return { mode: "listening", label: "Listening", stop: true };
+    const title = state.run && state.run.title;
+    return title ? { mode: "titled", label: title, stop: true } : { mode: "working", label: "Working", stop: true };
+  }
+  if (state.listening) return { mode: "listening", label: "Listening", stop: true };
+  return { mode: "idle", label: "Control computer", stop: false };
+}
+
+const runningId = () => state && state.running && state.run ? state.run.id : "";
+const waitingId = () => (state && state.cards.find((c) => c.waiting) || {}).id || "";
+
+// A closed bubble comes back for a new task, for a new question, and when the task it was closed on has ended.
+function isVisible() {
+  if (!state) return !hidden;                              // the server is out of reach: nothing new to come back for
+  if (away.run && runningId() !== away.run) { away = { run: "", card: "" }; hidden = false; }
+  return !hidden || runningId() !== away.run || (waitingId() !== "" && waitingId() !== away.card);
+}
+
+function shownCards() {
+  if (!state) return [];
+  return state.cards.filter((c) => c.waiting || c.ts * 1000 >= loadedAt - 2000).slice(-2);
+}
+
+function renderCards() {
+  const box = $("cards");
+  const cards = shownCards();
+  const typing = document.activeElement && box.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+  if (typing && cards.some((c) => c.waiting && c.kind === "question")) return;     // don't rebuild a card while an answer is being typed
+  box.replaceChildren();
+  for (const card of cards) {
+    const offer = app && card.setup;                       // a missing permission: a button takes the menu's place
+    const node = el("div", { class: "card " + card.kind },
+      el("div", { class: "text" }, offer ? card.setup : card.text),
+      el("button", { class: "x", type: "button", "aria-label": "Close this message",
+                     onclick: () => api("POST", `/voice/cards/${card.id}/dismiss`, {}) }, $("hide").firstElementChild.cloneNode(true)));
+    if (offer) node.append(el("div", { class: "acts" }, el("button", { type: "button", onclick: openSetup }, "Set Up Permissions…")));
+    if (card.buttons.length) {
+      node.append(el("div", { class: "acts" }, ...card.buttons.map((b) =>
+        el("button", { type: "button", class: b.id === "go" ? "primary" : "", "data-reply": b.id,
+                       onclick: () => api("POST", `/voice/cards/${card.id}/answer`, { reply: b.id }) },
+          b.id === "go" ? "Go" : "No"))));
+      if (card.strict) node.append(el("div", { class: "note" }, "This one needs a click. A spoken yes doesn't count."));
+    }
+    if (card.kind === "question" && card.waiting) {
+      const input = el("input", { type: "text", placeholder: "Your answer", "aria-label": "Your answer", value: answerDraft });
+      input.addEventListener("input", () => { answerDraft = input.value; });
+      const send = () => { const reply = input.value.trim(); if (reply) { answerDraft = ""; api("POST", `/voice/cards/${card.id}/answer`, { reply }); } };
+      input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") send(); });
+      node.append(el("div", { class: "acts" }, input, el("button", { type: "button", class: "primary", onclick: send }, "Answer")));
+    }
+    box.append(node);
+  }
+}
+
+function render() {
+  const v = view();
+  const visible = isVisible();
+  const bubble = $("bubble");
+  bubble.dataset.mode = v.mode;
+  const idle = v.mode === "idle";
+  $("markwrap").hidden = idle;
+  $("pill").hidden = idle;
+  $("line").hidden = !idle;
+  $("label").textContent = v.label;
+  // which model answers, under the words, while it listens or works
+  const by = state && state.answering && ["listening", "working", "titled", "waiting"].includes(v.mode)
+    ? state.run && state.running && state.run.via === "mcp" ? state.run.source : state.answering.label : "";
+  $("by").textContent = by;
+  $("by").hidden = !by;
+  $("setup").hidden = !(app && v.mode === "error");       // the pill's only error is a refused microphone
+  $("pill").classList.toggle("nostop", !v.stop && $("setup").hidden);
+  $("pill").classList.toggle("error", v.mode === "error");
+  $("stop").hidden = !v.stop;
+  $("mark").classList.toggle("dim", v.mode === "listening" && speaking);
+  renderCards();
+  if (idle && visible && wantsKeys) { wantsKeys = false; $("text").focus(); }
+  tellWindow();
+}
+
+// The floating window sizes itself to what is shown, and hides when there is nothing. It also moves itself, so it
+// needs to know where a press drags (shapes), where it doesn't (controls), and where only a press that moves does
+// (fields: the empty text fields). Each place is [left, top, width, height].
+function tellWindow() {
+  const places = (query) => [...document.querySelectorAll(query)].filter((n) => !n.closest("[hidden]")).map((n) => {
+    const r = n.getBoundingClientRect();
+    return [r.left, r.top, r.width, r.height];
+  });
+  const visible = isVisible(), box = $("bubble").getBoundingClientRect();
+  const asked = !!(state && state.cards.some((c) => c.waiting && c.kind === "question"));
+  window.webkit?.messageHandlers?.lurchSize?.postMessage({
+    visible, width: Math.ceil(box.width) + 24, height: Math.ceil(box.height) + 24,
+    keys: visible && ($("bubble").dataset.mode === "idle" || asked),       // the text line and a question's answer are typed
+    shapes: places(".mark, .pill, .line, .card"), controls: places("button, input:not(:placeholder-shown)"),
+    fields: places("input:placeholder-shown") });
+}
+addEventListener("scroll", tellWindow);
+addEventListener("input", tellWindow);
+
+// ---- the microphone: open only while the server says "listening", cut into sentences at each pause
+function encodeWav(chunks, fromRate, toRate = 16000) {
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const input = new Float32Array(total);
+  let at = 0;
+  for (const c of chunks) { input.set(c, at); at += c.length; }
+  const ratio = fromRate / toRate;
+  const length = Math.floor(total / ratio);
+  const buffer = new ArrayBuffer(44 + length * 2);
+  const out = new DataView(buffer);
+  const text = (pos, str) => { for (let i = 0; i < str.length; i++) out.setUint8(pos + i, str.charCodeAt(i)); };
+  text(0, "RIFF"); out.setUint32(4, 36 + length * 2, true); text(8, "WAVE"); text(12, "fmt ");
+  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+  out.setUint32(24, toRate, true); out.setUint32(28, toRate * 2, true); out.setUint16(32, 2, true);
+  out.setUint16(34, 16, true); text(36, "data"); out.setUint32(40, length * 2, true);
+  for (let i = 0; i < length; i++) {
+    const pos = i * ratio, left = Math.floor(pos), right = Math.min(left + 1, total - 1);
+    const sample = input[left] + (input[right] - input[left]) * (pos - left);
+    out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample)) * 0x7fff, true);
+  }
+  return buffer;
+}
+
+// Cuts a stream of audio chunks into sentences: a sentence ends after 1 second of quiet, or at 25 seconds.
+function sentenceCutter(rate, onSentence, onSpeaking) {
+  const quietEnd = 1.0, longest = 25, shortest = 0.35;
+  let floor = 0.004, current = null, quiet = 0, voiced = 0, recent = [];
+  return (chunk) => {
+    let sum = 0;
+    for (let i = 0; i < chunk.length; i++) sum += chunk[i] * chunk[i];
+    const rms = Math.sqrt(sum / chunk.length), seconds = chunk.length / rate;
+    const loud = rms > Math.max(0.012, floor * 3);
+    if (!loud) floor = floor * 0.95 + rms * 0.05;
+    if (loud && !current) { current = [...recent]; quiet = 0; voiced = 0; onSpeaking(true); }
+    recent.push(chunk); if (recent.length > 3) recent.shift();
+    if (!current) return;
+    current.push(chunk);
+    if (loud) { quiet = 0; voiced += seconds; } else quiet += seconds;
+    const length = current.reduce((n, c) => n + c.length, 0) / rate;
+    if (quiet >= quietEnd || length >= longest) {
+      const done = current, heard = voiced;
+      current = null; recent = []; onSpeaking(false);
+      if (heard >= shortest) onSentence(done);
+    }
+  };
+}
+
+async function sendSentence(chunks, rate) {
+  try {
+    const res = await fetch("/voice/speech", { method: "POST", headers: { "X-Lurch-Token": TOKEN, "Content-Type": "audio/wav" },
+                                              body: encodeWav(chunks, rate) });
+    await res.json().catch(() => ({}));
+  } catch (err) { /* the next state read says whether the server is still there */ }
+}
+
+function setSpeaking(on) { if (speaking !== on) { speaking = on; if (state) render(); } }
+
+// The real microphone. A test (or another host) may provide its own as window.lurchMicFactory.
+async function realMic(onSentence, onSpeaking) {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error("no mic");
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === "suspended") await ctx.resume();
+  const source = ctx.createMediaStreamSource(stream);
+  const node = ctx.createScriptProcessor(4096, 1, 1);
+  const cut = sentenceCutter(ctx.sampleRate, (chunks) => onSentence(chunks, ctx.sampleRate), onSpeaking);
+  node.onaudioprocess = (e) => cut(new Float32Array(e.inputBuffer.getChannelData(0)));
+  source.connect(node); node.connect(ctx.destination);
+  return () => { node.disconnect(); source.disconnect(); for (const t of stream.getTracks()) t.stop(); ctx.close(); };
+}
+
+async function startCapture() {
+  if (capture || capturing) return;
+  capturing = true;
+  try {
+    const factory = window.lurchMicFactory || realMic;
+    const stop = await factory(sendSentence, setSpeaking);
+    capture = stop;
+    micError = "";
+  } catch (err) {
+    const name = document.documentElement.dataset.app;
+    micError = app ? `Microphone is off for ${name}.` : `Microphone is off. Allow it for ${name}.`;
+    askListening(false).catch(() => {});
+    clearTimeout(micTimer);                                // the same refusal again starts its time on screen over
+    micTimer = setTimeout(() => { micError = ""; if (state) render(); }, app ? 20000 : 6000);     // longer with a button to reach
+  } finally {
+    capturing = false;
+    if (state) render();
+  }
+  if (capture && !mayListen()) stopCapture();              // closed while the microphone was opening
+}
+
+function stopCapture() {
+  if (capture) { try { capture(); } catch (err) { /* already closed */ } capture = null; }
+  speaking = false;
+}
+
+// The microphone is open only while the server says so and the owner hasn't just asked for it to be off.
+const mayListen = () => Boolean(state && state.listening && wanted !== false);
+function followListening() {
+  if (mayListen() && !capture && !capturing && !micError) startCapture();
+  if (!mayListen() && capture) stopCapture();
+}
+
+// States can arrive out of order, because a request reads its own while the loop waits for the next: an older one is dropped.
+function take(next) {
+  if (state && next.seq < seq) return;
+  state = next;
+  seq = next.seq;
+  followListening();
+  render();
+}
+
+// ---- the shortcut and the buttons
+// Turning listening on or off goes to the server 1 request at a time, in the order the owner asked, and each one ends by
+// reading the state it led to. Sent side by side, the "off" of a close could arrive after the "on" of the shortcut pressed
+// right after it, and end that listening.
+let asking = Promise.resolve(), asks = 0;
+let wanted = null;               // what the owner asked for last, until the state it led to is here
+function askListening(on) {
+  const mine = ++asks;
+  wanted = on;
+  const answer = asking.then(() => api("POST", "/voice/listening", { on })).then(() => api("GET", "/voice/state")).then(take)
+    .finally(() => { if (mine === asks) wanted = null; });
+  asking = answer.catch(() => {});
+  return answer;
+}
+
+async function hotkey() {
+  const on = !(wanted ?? (state && state.listening));
+  hidden = !on && !(state && state.running);               // pressed while it listens, it closes, unless a task goes on
+  away = { run: "", card: "" };
+  if (on) micError = "";
+  await askListening(on);
+}
+window.lurchHotkey = hotkey;
+// The owner opened the app: show the bubble, ready to type in. The microphone stays off until they start it.
+window.lurchOpen = () => { hidden = false; away = { run: "", card: "" }; wantsKeys = true; render(); };
+window.lurchBubble = { view, encodeWav, sentenceCutter };
+
+$("stop").addEventListener("click", () => {
+  const stopped = api("POST", "/voice/stop", { listening: false }).catch(() => {});     // sent at once: a stop waits for nothing
+  asking = Promise.all([asking, stopped]);
+  askListening(false).catch(() => {});                                                  // an "on" still on its way ends here too
+});
+// Closing hides the bubble and turns the microphone off. A task goes on, and a question keeps waiting for its answer.
+async function closeBubble() {
+  hidden = true;
+  away = { run: runningId(), card: waitingId() };
+  micError = "";
+  stopCapture();
+  if (state) state.listening = false;                      // the idle line, if the bubble opens again before the server answers
+  document.activeElement?.blur();
+  render();
+  askListening(false).catch(() => {});
+  for (const c of state ? state.cards : []) if (!c.waiting) api("POST", `/voice/cards/${c.id}/dismiss`, {}).catch(() => {});
+}
+$("setup").addEventListener("click", openSetup);
+$("close").addEventListener("click", closeBubble);
+$("hide").addEventListener("click", closeBubble);
+addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !ev.isComposing) closeBubble(); });
+$("mic").addEventListener("click", () => askListening(true).catch(() => {}));
+$("line").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  try { await api("POST", "/voice/command", { text, via: "typed" }); $("text").value = ""; tellWindow(); } catch (err) { /* busy: stays in the box */ }
+});
+
+async function loop() {
+  for (;;) {
+    try {
+      const since = seq, next = await api("GET", `/voice/state?since=${since}&wait=25`);
+      if (next.seq < since) state = null;                  // the server was restarted, and counts from 1 again
+      take(next);
+    } catch (err) {
+      state = null;
+      stopCapture();
+      render();
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+}
+render();
+loop();
+</script>
+</body>
+</html>

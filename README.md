@@ -1,0 +1,295 @@
+# Lurch
+
+Lurch is a free Mac app that does what you say: you speak or type a task, and an AI model reads the screen and does the clicking and typing. Steps that send, pay, delete or submit wait until you click Go.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/bubble-dark.png">
+    <img src="docs/images/bubble-light.png" width="640" alt="This is Lurch's bubble, drawn 3 times to show what it says while you give it a task. First it says Listening, then Working, and then the task's short title, Write a shopping list. Under those words is the name of the model, Claude Opus, and beside them is a round black Stop button.">
+  </picture>
+</p>
+
+## What it can and can't do
+
+It can:
+
+- Open an app, close a window, click buttons and links, choose menu items, scroll, press keys and type text.
+- Do a task with several steps, such as "open Notes, make a new note and type my shopping list".
+- Take another sentence while it works, such as "make it bold".
+- Run a plain command such as "open Safari" with no AI model at all.
+- Work with a model on your own Mac, or with Claude.
+
+It can't:
+
+- **Promise to get it right.** AI models misread screens and press the wrong thing. Watch it, and start with tasks you can undo.
+- Use something it can't read by name. Games, drawings and some apps show macOS no names for their buttons.
+- Type a password or a card number, or look inside a password manager. It asks you to do that part.
+- Hold a spoken conversation. It can read its answers aloud, and that is all.
+- Work on anything but a Mac.
+
+Lurch is new. It has been built and used on 1 Mac, with an Apple chip and macOS 27. Its tests cover the safety checks, the pages and the talk with each model, and they use a pretend screen. Looking at a real screen and opening apps have worked. **A task of several steps, done by a model on a real screen from start to finish, has not been confirmed yet.** Start in [practice mode](#practice-mode).
+
+## What you need
+
+| You need | Why |
+|---|---|
+| macOS 15 or newer | Peekaboo needs it |
+| Apple's command line tools | They build the app. Run `xcode-select --install` |
+| Python 3.10 or newer | It runs Lurch's server. The Python that comes with Apple's tools can be older |
+| [Peekaboo](https://github.com/openclaw/Peekaboo) | It reads the screen, clicks and types. Free |
+| 1 AI model | Claude, or a model on your Mac (below) |
+
+Install Python from [python.org](https://www.python.org/downloads/macos/). Install Peekaboo with [Homebrew](https://brew.sh):
+
+```bash
+brew install openclaw/tap/peekaboo
+```
+
+Then pick 1 of these to do the thinking:
+
+- **Claude**, through [Claude Code](https://code.claude.com/docs). Install it, run `claude` once in Terminal and sign in. It uses your Claude plan or an API key.
+- **A model on your Mac**, through [Ollama](https://ollama.com) or [oMLX](https://github.com/jundot/omlx). It's free and needs a lot of memory.
+
+To speak instead of typing, you also need [Handy](https://github.com/cjpais/Handy), a free app that turns speech into words on your Mac. Open it once and download a speech model in its settings, under Models.
+
+Lurch was last checked with Peekaboo 4.9.12, Claude Code 2.1.353 and Python 3.14.6. Older versions of Claude Code may not know every option Lurch uses.
+
+## Install it
+
+1. On this repository's page on GitHub, choose **Code** and copy the address.
+2. In Terminal, clone it and go into the folder:
+
+   ```bash
+   git clone <the address you copied> lurch
+   cd lurch
+   ```
+
+3. Install it:
+
+   ```bash
+   bash install.sh
+   ```
+
+   If macOS asks for your login password, type it and choose **Always Allow**. That lets the build sign the app.
+
+The command builds Lurch, moves it to your Applications folder and opens it. A setup window then walks you through the permissions. After that, open Lurch like any other app. Its icon in the menu bar opens Settings, About and Quit.
+
+The first install also makes a certificate named "Lurch Local Signing" in your login keychain. Every build on your Mac is signed with it, which is how macOS can tell that an update is the same app. After **Always Allow**, any program that runs under your account could sign an app with that certificate.
+
+You build the app yourself, so Apple hasn't checked it.
+
+### Update it
+
+In the same folder:
+
+```bash
+git pull
+bash install.sh
+```
+
+It closes Lurch, swaps the old copy for the new one and opens it. The certificate stays the same, so your permissions should stay on. If one is off, open **Set Up Permissions…** and click its Allow button.
+
+### If you build it by hand
+
+- `bash macapp/build.sh` builds the app and installs nothing. Its last line says where the app is.
+- **Keep only 1 copy of the real app on your Mac.** macOS can give a permission to one copy and then reopen another one.
+- **Without the certificate**, the app is signed "ad hoc", and to macOS every rebuild is a new app. You then have to switch the permissions on again each time.
+- **A build in a git worktree gets the app ID `local.lurch.test`**, so macOS never takes a test build for your real app, which is `local.lurch`.
+
+This says which app ID and signature a build would get, and builds nothing:
+
+```bash
+bash macapp/build.sh --print-identity
+```
+
+## The 3 permissions
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/setup-screen-recording-dark.png">
+    <img src="docs/images/setup-screen-recording-light.png" width="830" alt="This is Lurch's setup window on its Screen Recording step. The left side lists 3 steps: click Allow Screen Recording and then Open System Settings in the message macOS shows, switch on Lurch in the first list, and click Quit &amp; Reopen when macOS asks. The right side shows drawings of that macOS message and of the switch to look for.">
+  </picture>
+</p>
+
+| macOS permission | What Lurch does with it |
+|---|---|
+| Screen Recording | Reads the window in front |
+| Accessibility | Clicks and types |
+| Microphone | Hears you, only after you start it |
+
+The setup window opens the right page of System Settings for each one. macOS 27 calls the Accessibility page "Device Control and Data Access". To see the steps again, choose **Set Up Permissions…** in Lurch's menu. If you only type, you can skip the microphone.
+
+## Pick a model
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-model-dark.png">
+    <img src="docs/images/settings-model-light.png" width="770" alt="This is the Model section of Lurch's settings window, with Claude chosen. The Claude model is Opus, the thinking effort is Low, and Claude is paid by your Claude plan sign-in.">
+  </picture>
+</p>
+
+Open **Settings…** from Lurch's menu and choose **Model**.
+
+- **Claude**: choose Claude, then Opus, Sonnet or Haiku, or let Claude Code pick. Thinking effort is Low at first, because that answers fastest.
+- **A local model**: choose Local model, then pick 1 from the list. The list shows what Ollama and oMLX are serving now.
+
+A local model has to be able to call tools. With Ollama, `ollama pull gemma4:12b` gets one to start with. Small models make more mistakes. In a practice run, a small Gemma 4 model added the first product it saw to the cart and never checked the price. To compare the models you have on a pretend screen:
+
+```bash
+python3 lurch.py bench --all
+```
+
+**Speech to text:** choose **Voice** in the settings and pick a model under Speech to text. The list shows the ones Handy has downloaded. Until you pick one, Lurch can only take typed tasks from the bubble. [docs/settings.md](docs/settings.md#speech-to-text-without-handy) shows how to use another program.
+
+## Give it a task
+
+**By typing:** open Lurch, type the task in the bubble and press Return.
+
+**By voice:** press **Control + Option + Space** and talk. When you pause for about a second, Lurch starts. It goes on listening, so your next sentence joins the task. Press the keys again to stop listening. You can change the keys in the settings, under General.
+
+- To stop a task, say "stop" or click the round black button. The X only hides the bubble and turns the microphone off, and the task goes on.
+- When a step waits for you, click **Go** or **No** in the bubble. You can say "go" or "no" for steps that don't pay or delete.
+- After a task works, say "save that as standup". "Run standup" does it again with no model.
+
+These run at once, with no model: "open Safari", "close the settings window", "scroll down", "press escape", "type hello" and "click New Note".
+
+[docs/commands.md](docs/commands.md) lists the Terminal commands, and says how to give tasks through Handy from any app.
+
+## Practice mode
+
+In practice mode, Lurch works on a small pretend screen, and nothing on your Mac is read, clicked or typed into. It needs no permission and no Peekaboo.
+
+Quit Lurch if it's open. Then:
+
+```bash
+open /Applications/Lurch.app --args --practice
+```
+
+Or try it with nothing built, from the repository's folder:
+
+```bash
+python3 lurch.py run "open Safari" --dry-run
+```
+
+That one needs no model. A longer task in practice mode still goes to the model you picked, and Claude still counts it as use.
+
+For your first real tasks, turn **Auto mode** off in the settings, under Safety. Every click and every key then waits for your Go.
+
+## Privacy
+
+What leaves your Mac depends on the model:
+
+| Model | What is sent | To whom |
+|---|---|---|
+| On your Mac | Nothing | No one |
+| An Ollama model whose name ends in `cloud` | Your words, the screen list and pictures | Ollama |
+| Claude | Your words, the screen list and pictures | Anthropic |
+
+- **Your words** are the task and, if you gave another one in the last 3 minutes, that task and its answer.
+- **The screen list** is the names of the buttons and fields in the window in front, with the text in them.
+- **A picture** of that window goes along each time Lurch looks, which is after almost every step. With Claude you can't turn the pictures off.
+- So anything you can read in that window can be sent, private messages included. Close what you don't want read, or use a model on your Mac.
+- Your voice is turned into words on your Mac by Handy. If you set up another speech program, its own rules apply.
+
+Lurch has no account, no usage tracking and no update check. Its server answers only to your own Mac. The programs it works with (Peekaboo, Handy, Ollama, oMLX and Claude Code) have their own privacy rules, and so do the web pages it opens for you.
+
+**What stays on your Mac**, in `~/.lurch`, a folder only your user account can open:
+
+| File | What it holds |
+|---|---|
+| `runs.jsonl` | 1 line for each task, with up to 200 characters of what you said |
+| `actions.log` | 1 line for each step, with the app and the button's name. For typed text, only its length |
+| `saved.json` | The commands you saved, with the text they type |
+| `shots/` | The newest pictures of your screen, about 12 |
+| `settings.json`, `token` | Your settings, and the key the pages use |
+
+Peekaboo also keeps its own copy of each look in `~/.peekaboo/snapshots`. Lurch doesn't delete those, so clear that folder yourself now and then.
+
+To remove everything, quit Lurch, then delete the app, `~/.lurch` and `~/.peekaboo`. If you use Peekaboo for other work, keep that last folder.
+
+## Safety
+
+Lurch can press anything it can read by name in the window in front, choose any menu item there, open any app, and close any app's front window. These checks run before each step, whatever the model wants.
+
+### What waits for your Go
+
+- Buttons and menu items with a word such as send, submit, book, pay, buy, delete, remove, post, confirm, sign or quit in the name.
+- A button with no name it can read.
+- Return in Messages, Mail, Slack and other chat apps, in a web form, and in a code editor.
+- The Delete key in Mail, Photos, Finder and similar apps, and keys such as Command + Q.
+- Every step in System Settings, Terminal, Script Editor, Automator, Shortcuts and Disk Utility. The 1 exception is closing the System Settings window, because that changes no setting.
+- Typing in a window with a password field, unless the cursor is clearly in another field.
+- Going past 40 actions or 5 minutes on 1 task.
+
+Paying, buying and deleting need a click on Go. A spoken yes isn't enough. If nobody answers for 10 minutes, the task ends. After you say Go, Lurch checks that the same app and window are in front before it does the step.
+
+### What it never does
+
+- Type into a password or card field.
+- Look at or touch Passwords, Keychain Access, 1Password, Bitwarden, Dashlane or LastPass.
+- Press the buttons in its own window, so a model can't give itself a Go. It can only close that window.
+
+### Let a web page use Lurch
+
+Lurch's own windows need no setup. No other web page can get Lurch's token, not even one served from your own Mac. A page that has the token can give Lurch commands, so add only a page you trust:
+
+1. Quit Lurch.
+2. Open `~/.lurch/settings.json` in a text editor. If it has an `allowed_origins` line, change it. If it doesn't, add one:
+
+   ```json
+   "allowed_origins": ["http://localhost:3000"],
+   ```
+
+   Put your page's address in place of the example. It has to match exactly, port included, with no `/` at the end. `localhost` and `127.0.0.1` count as 2 different addresses.
+3. Open Lurch again.
+
+To take the page off the list, make it `[]` again.
+
+### What the checks can't catch
+
+They read names. A button called "Continue" that places an order looks harmless, and Lurch will press it. A web page can also hold text written to trick an AI model. Turn auto mode off for anything that matters, and don't leave Lurch working alone on accounts you care about.
+
+You can change the words and the apps in these lists. [docs/settings.md](docs/settings.md#safety) says how. To report a security problem, read [SECURITY.md](SECURITY.md).
+
+## When something goes wrong
+
+This checks most of it and says what is missing:
+
+```bash
+python3 lurch.py doctor
+```
+
+When you run it in Terminal, its permission lines are about Terminal and not about the Lurch app.
+
+- **"Python was not found on this Mac" or "is too old":** install Python 3.10 or newer from python.org, then choose Start again in Lurch's menu bar icon.
+- **"Another program is using port 51236":** quit the other program. If it's a Lurch you started from Terminal, run `python3 lurch.py quit`.
+- **"Peekaboo is missing":** install it with the Homebrew command above, then restart Lurch.
+- **"Screen Recording is off" or "Accessibility is off":** choose Set Up Permissions… in Lurch's menu.
+- **A permission is on in System Settings and Lurch still can't use it:** this happens after a new build. Open Set Up Permissions… and click Allow Screen Recording or Allow Accessibility, then switch Lurch on again.
+- **"Speech to text isn't set up yet":** pick a speech model under Voice in the settings.
+- **"Ollama isn't running" or "oMLX isn't running":** open that program, then choose Reload under Model.
+- **"oMLX needs its API key":** put the key in `settings.json` as `omlx_key`. [docs/settings.md](docs/settings.md) says how to edit that file.
+- **"Claude Code isn't signed in on this Mac":** run `claude` in Terminal and sign in.
+- **"The model kept repeating the same step":** say it another way, or pick a stronger model.
+- **The shortcut does nothing:** another program may own those keys. Pick other keys in the settings, under General.
+- **"The server stopped right after it started":** the message shows the last lines of `~/.lurch/server.log`. Put them in a bug report, after you take out anything private.
+
+## Run the tests
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+They take about 6 minutes, use a pretend screen and stay out of your settings. 7 of them are skipped unless you set up a simulated browser. [CONTRIBUTING.md](CONTRIBUTING.md) says how, and how to test the app itself.
+
+## More to read
+
+- [All the settings](docs/settings.md)
+- [All the Terminal commands](docs/commands.md)
+- [The server's addresses, and using Lurch's screen tools from another agent](docs/http-routes.md)
+- [How the Mac app works](macapp/README.md)
+- [What changed](CHANGELOG.md)
+
+## License
+
+[MIT](LICENSE). Lurch holds no code from other projects. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists the programs it works with and their licenses.

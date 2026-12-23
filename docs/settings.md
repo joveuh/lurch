@@ -1,0 +1,85 @@
+# Settings
+
+Lurch keeps its settings in `~/.lurch/settings.json`. Most people only need the settings window.
+
+To change the file by hand, quit Lurch first, save the file, then open Lurch again. Lurch reads the file when it starts and writes it again when you change something in the window, so an edit made while it runs is lost.
+
+**Window** means the settings window can change it. **File** means you change it in the file.
+
+## Who answers
+
+| Setting | What it does | Default | Where |
+|---|---|---|---|
+| `source` | `local` or `claude` | `local` | Window |
+| `local_model` | The oMLX or Ollama model that answers | none | Window |
+| `claude_model` | `opus`, `sonnet`, `haiku`, or empty to let Claude Code pick | empty | Window |
+| `claude_effort` | How long Claude thinks before each step: `low`, `medium`, `high`, `xhigh` or `max` | `low` | Window |
+| `claude_auth` | `plan` (your Claude sign-in) or `api_key` | `plan` | Window |
+| `local_thinking` | Lets a local model think before each step, which is slower | off | Window |
+| `send_screenshots` | Gives a local model a picture as well as the list of what is on screen. Claude always gets the picture | on | Window |
+| `local_runner` | `loop` (built in), or `claude-code` to run a local model through Claude Code | `loop` | File |
+| `local_context` | Tokens of context asked of Ollama | 16384 | File |
+| `omlx_url`, `ollama_url` | Where the model servers are | this Mac, ports 8000 and 11434 | File |
+| `omlx_key` | The API key of your oMLX server, if it has one | empty | File |
+| `follow_up_minutes` | How long a new command is told what the last one was | 3 | File |
+
+## Voice
+
+| Setting | What it does | Default | Where |
+|---|---|---|---|
+| `voice_path` | `app`, `handy`, or `direct` (sound straight to a local model on oMLX) | `app` | Window |
+| `speech_model` | The Handy model that turns speech into words | empty | Window |
+| `audio_models` | Local models you marked as taking sound | none | Window |
+| `transcribe_cmd` | A command that prints the words. `{wav}` stands for the recording | empty | File |
+| `transcribe_model`, `transcribe_url` | A speech server and its model. An empty address means Ollama | empty | File |
+| `wake_words` | The words that make a Handy transcript a command. Capitals make no difference | `Lurch` | File |
+| `speak` | Reads cards aloud: `off`, `needs` or `all` | `off` | Window |
+| `shortcut` | The keys that open the bubble | `ctrl+option+space` | Window |
+| `listen_idle_minutes` | Closes the microphone after this long with nothing said | 3 | File |
+
+`speech_model` wins over `transcribe_cmd`, and `transcribe_cmd` wins over `transcribe_model`.
+
+## Safety
+
+| Setting | What it does | Default | Where |
+|---|---|---|---|
+| `auto_mode` | Off means every step that acts asks first | on | Window |
+| `voice_confirm` | A spoken "go" or "cancel" answers a question | on | Window |
+| `stop_words` | Words in a button or menu name that make it ask | 33 words, such as `send` and `pay` | File |
+| `always_ask_apps` | Apps where every step asks. Closing the System Settings window is the 1 exception | System Settings, terminals and 4 more | File |
+| `blocked_apps` | Apps it never looks at or touches | 7 password managers | File |
+| `only_apps` | When it holds names, the only apps Lurch may look at or touch | empty | File |
+| `enter_sends_apps` | Apps where Return asks, because it sends | Messages, Mail, Slack and 9 more | File |
+| `enter_runs_apps` | Editors where Return asks, because it can run a command | 12 editors | File |
+| `browser_apps` | Browsers, where Return asks unless a search box has the cursor | 29 browsers | File |
+| `delete_asks_apps` | Apps where the Delete key asks | Mail, Photos, Finder and 5 more | File |
+| `max_actions`, `max_minutes` | How much 1 command may do before it asks whether to go on | 40 actions, 5 minutes | File |
+
+A list in the file replaces the whole built-in list. Copy the built-in one from `DEFAULTS` in `lurch.py` first, then change it.
+
+## Everything else
+
+| Setting | What it does | Default | Where |
+|---|---|---|---|
+| `quick_commands` | Plain commands such as "open Safari" run with no model | on | Window |
+| `step_aside` | A command given in the settings window goes to the app behind it | on | Window |
+| `notify` | A macOS notification when a question waits for you | on | Window |
+| `auto_look` | Looks at the screen again after each step | on | File |
+| `answer_chars` | The length at which an answer folds | 240 | File |
+| `peekaboo_bin`, `claude_bin`, `handy_bin`, `say_bin` | Where those programs are | their names | File |
+| `peekaboo_capture_engine` | How Peekaboo takes a picture. `auto` lets Peekaboo choose | empty | File |
+| `allowed_origins` | Web pages on this Mac that may ask for the token. [How to allow one](../README.md#let-a-web-page-use-lurch) | none | File |
+
+## Speech to text without Handy
+
+`transcribe_cmd` can be any command that prints the words. This one uses mlx-whisper through `uv`, which downloads the model the first time:
+
+```json
+"transcribe_cmd": [
+  "uv", "run", "--with", "mlx-whisper", "python", "-c",
+  "import sys, mlx_whisper as m; print(m.transcribe(sys.argv[1], path_or_hf_repo=sys.argv[2])['text'])",
+  "{wav}", "mlx-community/whisper-large-v3-turbo"
+]
+```
+
+The recording is a WAV file with 16,000 samples a second and 1 channel. This example has not been tried with this version of Lurch.

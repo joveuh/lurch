@@ -1,0 +1,28 @@
+name: Suggest a change
+description: Something Lurch should do, or do differently.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: job
+    attributes:
+      label: What were you trying to do?
+      placeholder: I wanted to file 20 receipts from Mail into folders by month.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What happens today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should happen instead?
+    validations:
+      required: true
+  - type: textarea
+    id: risk
+    attributes:
+      label: Could this send, pay, delete or share something by mistake?
+      description: Lurch asks before those steps. Say how your idea keeps that true.

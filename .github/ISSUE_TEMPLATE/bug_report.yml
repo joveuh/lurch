@@ -1,0 +1,62 @@
+name: Something doesn't work
+description: Lurch did the wrong thing, or nothing at all.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please don't report a security problem here. SECURITY.md says how to report one in private.
+        Look through what you paste, and take out anything private.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      placeholder: I said "open Notes and type hello". Notes opened and nothing was typed.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What steps make it happen again?
+      placeholder: |
+        1. Open Lurch.
+        2. Press Control + Option + Space.
+        3. Say "open Notes and type hello".
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Does it also happen in practice mode?
+      options:
+        - "Yes"
+        - "No"
+        - I didn't try
+    validations:
+      required: true
+  - type: dropdown
+    id: model
+    attributes:
+      label: What answered?
+      options:
+        - Claude
+        - A local model through Ollama
+        - A local model through oMLX
+        - No model (a plain or saved command)
+        - I don't know
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Which versions of Lurch and macOS do you have?
+      description: Lurch's version is in About Lurch. The macOS version is in About This Mac.
+      placeholder: Lurch 0.2.0, macOS 15.6
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: What does doctor print?
+      description: Run `python3 lurch.py doctor` in the repository's folder. It prints the name of the app in front, so read it before you paste it.
+      render: text

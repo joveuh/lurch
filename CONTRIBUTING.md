@@ -1,0 +1,107 @@
+# Contributing to Lurch
+
+Lurch clicks and types on a real Mac, so a mistake in it can send a message or delete a file. The rules below are short, and the one about practice mode matters most.
+
+## Set up
+
+You need a Mac, Apple's command line tools (`xcode-select --install`) and Python 3.10 or newer. The server and its tests use only the Python standard library, so there is nothing to `pip install`.
+
+Clone the repository, then run this from its folder:
+
+```bash
+python3 lurch.py app --dry-run --port 36610
+```
+
+That starts Lurch in practice mode and opens its page in your browser. To stop it:
+
+```bash
+python3 lurch.py quit --port 36610
+```
+
+## Test changes in practice mode
+
+In practice mode, Lurch works on a pretend screen inside the program. Nothing on your real screen is read, clicked or typed into.
+
+- Use `--dry-run` with `lurch.py`, or `--practice` with the Mac app, for every check while you develop.
+- A new test never touches the real screen, the microphone, a real model or any network address outside your Mac. The tests have stand-ins for all of them in `tests/test_lurch.py`.
+- When a change can only be proved on a real screen, say so in the pull request, and say whether you tried it.
+
+Give your test copy its own settings folder, so it can't change the settings you use every day:
+
+```bash
+export LURCH_HOME="$(mktemp -d)"
+```
+
+## Run the tests
+
+Run 1 file at a time while you work:
+
+```bash
+python3 -m unittest discover -s tests -p test_bubble.py
+```
+
+Run them all before you open a pull request. It takes about 6 minutes:
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+The tests make their own empty home folder and never open yours.
+
+9 checks run the web pages in a simulated browser. They are skipped unless you have Node.js and name a folder that holds 4 packages. GitHub's Mac uses Node.js 26 and these versions:
+
+```bash
+mkdir -p ~/lurch-webtest
+npm install --prefix ~/lurch-webtest jsdom@31.3.0 react@19.3.0 react-dom@19.3.0 esbuild@0.25.12
+LURCH_WEBTEST=~/lurch-webtest python3 -m unittest discover -s tests
+```
+
+## Build the Mac app and test it
+
+Build your test copy from a git worktree, or set its app ID yourself, so macOS never takes it for the Lurch you use every day:
+
+```bash
+LURCH_BUNDLE_ID=local.lurch.test bash macapp/build.sh
+```
+
+A build in a linked worktree gets `local.lurch.test` without the variable. A test copy is still named Lurch, so delete it when you are done.
+
+The last line the build prints is the path of the app. The app's own test shows nothing on screen:
+
+```bash
+LURCH_HOME="$(mktemp -d)" macapp/build/Lurch.app/Contents/MacOS/Lurch \
+  --self-test --port 36611
+```
+
+It ends with `PASS self-test done, 0 failed`. The app holds its own copy of `lurch.py` and `web/`, so build again after you change either one.
+
+## Where things are
+
+| Path | What it holds |
+|---|---|
+| `lurch.py` | The server, the safety checks, the models and the commands |
+| `web/` | The settings page and the bubble's page |
+| `macapp/` | The Mac app, in Swift |
+| `overlay/` | The bubble you can start from Terminal |
+| `tests/` | The tests |
+| `docs/` | The long tables |
+
+## Changes to the safety checks
+
+The function `decide` in `lurch.py` says which steps wait for a Go. A change there needs a test for the step it now lets through and a test for the step it still holds. When Lurch can't tell what a step will do, it asks. Please keep it that way.
+
+## Commit messages
+
+Write 1 plain sentence that says what changed and why. These 2 are from the history:
+
+> The quit test waits for the server to end instead of checking the instant the reply arrives
+
+> The model's name under the bubble's words is now 12 px, the smallest size the design standard allows
+
+Keep 1 change per commit. When you change how something works, change the page that describes it in the same commit.
+
+## Pull requests
+
+Say what changed, how you checked it, and what you could not check. By sending a change you agree that it is released under the [MIT License](LICENSE).
+
+Please report a security problem in private. [SECURITY.md](SECURITY.md) says how.

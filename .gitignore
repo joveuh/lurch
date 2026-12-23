@@ -1,0 +1,14 @@
+.env
+.env.local
+.env.production
+.env.example
+.claude/
+ARCHITECTURE.md
+DEPLOY.md
+HANDOFF.md
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store
+checks/
+macapp/build/

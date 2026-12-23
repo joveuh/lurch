@@ -1,0 +1,46 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Install the simulated browser that 9 of the tests use
+        run: npm install --prefix "$RUNNER_TEMP/webtest" jsdom@31.3.0 react@19.3.0 react-dom@19.3.0 esbuild@0.25.12
+
+      - name: Run the tests
+        env:
+          LURCH_WEBTEST: ${{ runner.temp }}/webtest
+        run: python3 -m unittest discover -s tests
+
+      - name: Install the app into a folder of its own, with the README's command
+        run: |
+          mkdir "$RUNNER_TEMP/applications"
+          LURCH_INSTALL_FOLDER="$RUNNER_TEMP/applications" SIGN_IDENTITY=- bash install.sh --no-open
+
+      - name: Run the installed app's self-test
+        run: |
+          LURCH_HOME="$(mktemp -d)" "$RUNNER_TEMP/applications/Lurch.app/Contents/MacOS/Lurch" \
+            --self-test --port 36611

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Handy's transcription hook for Lurch.
+# Copy this file to the `hooks` folder inside Handy's app data folder and name it `transcription`.
+# Handy gives each transcript on standard input and pastes whatever this prints.
+# A transcript that starts with the wake word is swallowed (nothing is pasted). Anything else is pasted as usual.
+# Change the path below if lurch.py lives somewhere else.
+exec python3 "$HOME/Projects/lurch-voice/lurch.py" handy-hook

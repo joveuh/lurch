@@ -1,0 +1,1164 @@
+<!doctype html>
+<html lang="en" data-app="__APP_NAME__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__APP_NAME__</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f5f7; --side: #e8e8ec; --group: #ffffff; --field: #ffffff; --ink: #1d1d1f; --ink-2: #4a4a50;
+    --line: rgba(0, 0, 0, .1); --edge: rgba(0, 0, 0, .2); --hover: rgba(0, 0, 0, .05); --pick: rgba(0, 0, 0, .1);
+    --track: rgba(0, 0, 0, .07); --raised: #ffffff; --off: rgba(0, 0, 0, .28);
+    --ok: #1c7a38; --warn-dot: #c77700; --warn-wash: #fff3d9; --bad: #b3261e; --bad-wash: #fdeae8;
+    --live: #9bf25c; --live-ring: rgba(14, 16, 20, .55);
+    --accent: #007aff; --fill: #0063d6; --link: #0059c2;       /* the user's own accent colour replaces these below */
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1e1e20; --side: #29292c; --group: #2a2a2d; --field: #3a3a3e; --ink: #f2f2f4; --ink-2: #a9a9b0;
+      --line: rgba(255, 255, 255, .1); --edge: rgba(255, 255, 255, .16); --hover: rgba(255, 255, 255, .06); --pick: rgba(255, 255, 255, .13);
+      --track: rgba(255, 255, 255, .08); --raised: #5c5c62; --off: rgba(255, 255, 255, .24);
+      --ok: #6fd58a; --warn-dot: #f0a830; --warn-wash: #3d3118; --bad: #ff9a91; --bad-wash: #452321;
+      --live-ring: transparent; --link: #7ab6ff;
+    }
+  }
+  @supports (color: AccentColor) { :root { --accent: AccentColor; } }
+  @supports (color: -apple-system-control-accent) { :root { --accent: -apple-system-control-accent; } }
+  /* any accent, yellow included, made dark enough for white text and strong enough to read as a link */
+  @supports (color: oklch(from red min(l, .5) c h)) {
+    :root { --fill: oklch(from var(--accent) min(l, .55) c h); --link: oklch(from var(--accent) min(l, .5) c h); }
+    @media (prefers-color-scheme: dark) { :root { --link: oklch(from var(--accent) max(l, .74) c h); } }
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); overflow: hidden; cursor: default;
+         font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+         -webkit-user-select: none; user-select: none; }
+  h1, h2, h3, p, ol { margin: 0; }
+  svg.icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* the window: a sidebar, and 1 section at a time beside it */
+  .window { display: grid; grid-template-columns: 200px minmax(0, 1fr); height: 100%; }
+  .side { display: flex; flex-direction: column; min-height: 0; background: var(--side); border-right: 1px solid var(--line); padding: 16px 10px 10px; }
+  .side h1 { font-size: 13px; font-weight: 600; padding: 0 8px 10px; }
+  .in-app .side { padding-top: 54px; }                /* the traffic-light buttons sit above */
+  .nav { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; flex: 1; min-height: 0; padding: 2px; margin: -2px; }
+  .nav button { display: flex; align-items: center; gap: 8px; width: 100%; flex: none; height: 30px; padding: 0 8px; border: 0; border-radius: 7px;
+                background: transparent; text-align: left; }
+  .nav button:hover { background: var(--hover); }
+  .nav button[aria-selected=true] { background: var(--pick); font-weight: 600; }
+  .nav button[aria-selected=true] .icon { color: var(--link); }
+  .nav .apart { margin-top: 14px; }
+  .foot { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 8px 0 0 8px; margin-top: 8px; border-top: 1px solid var(--line); font-size: 12px; }
+  .foot .says { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+  .content { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .content > header { flex: none; height: 52px; display: flex; align-items: center; padding: 0 24px; }
+  h2 { font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 24px 28px; }
+  .scroll > * { max-width: 720px; }
+  .group + .group, .group + h3, #stt-rest, #stats:not([hidden]) + #activity { margin-top: 20px; }
+  h3 { font-size: 13px; font-weight: 600; padding: 0 2px 8px; }
+  .banner { border-radius: 10px; padding: 8px 14px; margin-bottom: 14px; background: var(--warn-wash); }
+  .banner.bad { background: var(--bad-wash); }
+
+  /* rows: the name on the left, its control on the right, 1 line of help under the control */
+  .group { background: var(--group); border: 1px solid var(--line); border-radius: 12px; }
+  .row { display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 0 14px; padding: 10px 14px; }
+  .row:not(:first-child) { border-top: 1px solid var(--line); }
+  .name { display: flex; gap: 6px; min-height: 26px; padding: 4px 0; }
+  .name > :first-child { flex: 1; min-width: 0; }
+  .saved-mark { flex: none; color: var(--ok); font-size: 12px; line-height: 18px; animation: come .15s ease-out; }
+  @keyframes come { from { opacity: 0; } }
+  .control { min-width: 0; }
+  .control > .value { display: block; padding: 4px 0; }
+  .pair { display: flex; gap: 8px; align-items: center; }
+  .pair > :first-child { flex: 1; min-width: 0; }
+  .help { color: var(--ink-2); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+  .value + .help { margin-top: 0; }
+  .help.refused { color: var(--bad); }
+  ol.help { padding-left: 18px; display: grid; gap: 4px; }
+
+  /* controls */
+  button, select, input { font: inherit; color: inherit; }
+  button { min-height: 26px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 7px; background: var(--field); white-space: nowrap; cursor: default; }
+  html:not(.in-app) button, html:not(.in-app) select { cursor: pointer; }
+  button:where(:hover:not(:disabled)) { background: color-mix(in srgb, var(--field), var(--ink) 5%); }
+  button:where(:active:not(:disabled)) { background: color-mix(in srgb, var(--field), var(--ink) 12%); }
+  button.primary { background: var(--fill); border-color: transparent; color: #fff; font-weight: 500; }
+  button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--fill), #000 10%); }
+  button:disabled, select:disabled { opacity: .5; }
+  button.link { min-height: 0; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--link); font-size: 12px; }
+  button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
+  select { appearance: none; width: 100%; height: 26px; padding: 0 28px 0 10px; border: 1px solid var(--edge); border-radius: 7px; text-overflow: ellipsis;
+           background: var(--field) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23808088' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6.2 8 3.4l3 2.8M5 9.8l3 2.8 3-2.8'/%3E%3C/svg%3E") no-repeat right 7px center; }
+  input[type=text], input[type=search] { width: 100%; height: 26px; padding: 0 10px; border: 1px solid var(--edge); border-radius: 7px; background: var(--field);
+           -webkit-user-select: text; user-select: text; cursor: text; }
+  input::placeholder { color: var(--ink-2); opacity: 1; }
+  :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  .switch { appearance: none; display: block; position: relative; width: 40px; height: 20px; margin: 4px 0; border-radius: 10px; background: var(--off); transition: background .15s; }
+  .switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 22px; height: 16px; border-radius: 8px; background: #fff;
+                    box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform .15s; }
+  .switch:checked { background: var(--fill); }
+  .switch:checked::before { transform: translateX(14px); }
+  .seg { display: flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--track); }
+  .seg button { flex: 1; min-width: 0; min-height: 24px; border: 0; border-radius: 6px; background: transparent; }
+  .seg button:hover:not([aria-pressed=true]) { background: var(--hover); }
+  .seg button[aria-pressed=true] { background: var(--raised); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); }
+  .keys { display: flex; gap: 4px; align-items: center; min-height: 26px; }
+  kbd { font: inherit; font-size: 12px; min-width: 26px; height: 24px; padding: 0 8px; display: inline-grid; place-items: center; border-radius: 6px;
+        background: var(--field); border: 1px solid var(--edge); box-shadow: 0 1px 0 var(--edge); }
+  .keys.waiting { padding: 0 10px; border-radius: 7px; box-shadow: inset 0 0 0 2px var(--link); }
+
+  /* a small live mark, always beside words that say the same thing */
+  .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--ink-2); }
+  .dot.ok { background: var(--ok); }
+  .dot.warn { background: var(--warn-dot); }
+  .dot.bad { background: var(--bad); }
+  .dot.live { background: var(--live); box-shadow: 0 0 0 1px var(--live-ring); animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .4; } }
+  .answers { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 0 12px; align-items: center; padding: 12px 14px; }
+  .answers .help { grid-column: 2 / -1; margin-top: 2px; }
+  .answers strong { font-weight: 600; overflow-wrap: anywhere; }
+  .answers .checked { color: var(--ink-2); font-size: 12px; }
+
+  /* giving a command, and the messages */
+  .command { padding: 14px; }
+  .command form { display: flex; flex-wrap: wrap; gap: 8px; }
+  .command input { flex: 1; width: auto; min-width: 0; }
+  .command form button { flex: none; }
+  .mic { display: inline-flex; align-items: center; gap: 6px; }
+  .mic[aria-pressed=true], .mic[aria-pressed=true]:hover:not(:disabled) { background: var(--bad); border-color: transparent; color: var(--group); }
+  .statusline { flex-basis: 100%; display: flex; gap: 8px; align-items: center; }
+  .statusline:not(:has(#status:not(:empty))) { display: none; }
+  .status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .status.on::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px;
+                       background: var(--live); box-shadow: 0 0 0 1px var(--live-ring); animation: pulse 1.2s ease-in-out infinite; }
+  .command .help { flex-basis: 100%; margin-top: 0; }
+  .cards { display: flex; flex-direction: column; gap: 8px; }
+  .card { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; padding: 10px 14px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--group); }
+  .card.question, .card.confirm { background: var(--warn-wash); }
+  .card.error { background: var(--bad-wash); }
+  .card .kind { font-size: 12px; font-weight: 600; }
+  .card .text { grid-column: 1 / -1; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+  .card .x { display: grid; place-items: center; width: 22px; min-height: 22px; padding: 0; margin: -2px -6px 0 0; border: 0; background: none; }
+  .card .x:hover { background: var(--hover); }
+  .card .acts { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; }
+  .fold { font-size: 12px; }
+  .cards > .fold { align-self: flex-start; }
+  .empty { color: var(--ink-2); padding: 0 2px; }
+
+  /* lists */
+  .tools { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 8px; margin-bottom: 10px; }
+  .tools .seg { grid-column: 1 / -1; }
+  table { border-collapse: separate; border-spacing: 0; width: 100%; -webkit-user-select: text; user-select: text; }
+  th, td { text-align: left; padding: 8px 0 8px 14px; vertical-align: baseline; }
+  th:last-child, td:last-child { padding-right: 14px; }
+  th { color: var(--ink-2); font-size: 12px; font-weight: 600; white-space: nowrap; }
+  td { border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.whole { white-space: nowrap; }
+  td .pair { justify-content: flex-end; }
+  td .pair > :first-child { flex: none; }
+  .outcome { display: inline-block; white-space: nowrap; }      /* plain words: a filled shape would look like a button */
+  .outcome::first-letter { text-transform: uppercase; }
+  .outcome.error { color: var(--bad); }
+  .quiet { color: var(--ink-2); }
+  .none { padding: 14px; color: var(--ink-2); }
+  .none .link { font-size: 13px; }
+
+  @media (max-width: 720px) { .row { grid-template-columns: 160px minmax(0, 1fr); } .scroll { padding-inline: 18px; } .content > header { padding-inline: 18px; } }
+  @media (max-width: 560px) { .row { grid-template-columns: minmax(0, 1fr); } .window { grid-template-columns: 168px minmax(0, 1fr); } }
+  @media (prefers-reduced-motion: reduce) { *, ::before { animation: none !important; transition: none !important; } }
+
+  /* /overlay: only the status line and the cards, for a small window that floats over other apps */
+  html.overlay, html.overlay body { background: transparent; height: auto; }
+  html.overlay .window, html.overlay .content, html.overlay .scroll { display: block; height: auto; overflow: visible; padding: 0; }
+  html.overlay .content { padding: 6px; }
+  html.overlay .side, html.overlay .content > header, html.overlay .banner, html.overlay h3, html.overlay #empty,
+  html.overlay #text, html.overlay #send, html.overlay #mic, html.overlay #hint { display: none; }
+  html.overlay .command { padding: 8px 10px; margin: 0 0 6px; }
+  html.overlay .card { box-shadow: 0 6px 18px rgba(0, 0, 0, .22); }
+</style>
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-general" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></symbol>
+  <symbol id="i-model" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/><path d="M10.5 10.5h3v3h-3zM9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></symbol>
+  <symbol id="i-voice" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="i-safety" viewBox="0 0 24 24"><path d="M12 3l7.5 2.8v5.4c0 4.7-3.1 8-7.5 9.8-4.4-1.8-7.5-5.1-7.5-9.8V5.8zM9 12l2.2 2.2L15.2 10"/></symbol>
+  <symbol id="i-command" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7.5 9.5l2.8 2.5-2.8 2.5M13 15h3.5"/></symbol>
+  <symbol id="i-saved" viewBox="0 0 24 24"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4.2L6 20V5a1 1 0 0 1 1-1z"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.2V12l3.2 2"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
+</svg>
+
+<div class="window">
+  <!-- the server knows its own page by the names of these 2 regions, so both stay in view in every section -->
+  <aside class="side" id="side" aria-label="__APP_NAME__ controls">
+    <h1>__APP_NAME__ Settings</h1>
+    <div class="nav" id="nav" role="tablist" aria-orientation="vertical" aria-label="Sections">
+      <button type="button" role="tab" id="t-general" data-section="general" aria-controls="s-general"><svg class="icon" aria-hidden="true"><use href="#i-general"/></svg>General</button>
+      <button type="button" role="tab" id="t-model" data-section="model" aria-controls="s-model"><svg class="icon" aria-hidden="true"><use href="#i-model"/></svg>Model</button>
+      <button type="button" role="tab" id="t-voice" data-section="voice" aria-controls="s-voice"><svg class="icon" aria-hidden="true"><use href="#i-voice"/></svg>Voice</button>
+      <button type="button" role="tab" id="t-safety" data-section="safety" aria-controls="s-safety"><svg class="icon" aria-hidden="true"><use href="#i-safety"/></svg>Safety</button>
+      <button type="button" role="tab" id="t-command" data-section="command" aria-controls="s-command" class="apart"><svg class="icon" aria-hidden="true"><use href="#i-command"/></svg>Give a command</button>
+      <button type="button" role="tab" id="t-saved" data-section="saved" aria-controls="s-saved"><svg class="icon" aria-hidden="true"><use href="#i-saved"/></svg>Saved commands</button>
+      <button type="button" role="tab" id="t-activity" data-section="activity" aria-controls="s-activity"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>Activity</button>
+    </div>
+    <section class="foot" aria-label="__APP_NAME__ messages">
+      <span class="dot" id="foot-dot" aria-hidden="true"></span>
+      <span class="says" id="foot-says">Connecting</span>
+      <button type="button" class="link" id="foot-show" hidden>Show</button>
+      <button type="button" class="link" id="foot-stop" hidden>Stop</button>
+    </section>
+  </aside>
+
+  <main class="content">
+    <header><h2 id="title"></h2></header>
+    <div class="scroll" id="scroll">
+      <p class="banner bad" id="offline" role="alert" hidden>__APP_NAME__ isn't answering. Is the server still running?</p>
+      <p class="banner" id="practice" hidden>Practice mode. Nothing on the screen is really pressed.</p>
+
+      <div id="s-general" role="tabpanel" aria-labelledby="t-general" hidden>
+        <div class="group">
+          <div class="row">
+            <div class="name"><span>Shortcut</span></div>
+            <div class="control">
+              <div class="pair">
+                <div class="keys" id="shortcut-keys" role="group"></div>
+                <button type="button" id="shortcut-change" hidden>Change</button>
+              </div>
+              <p class="help" id="shortcut-result" aria-live="polite">Opens the bubble and starts listening.</p>
+            </div>
+          </div>
+          <div class="row">
+            <div class="name"><span>Permissions</span></div>
+            <div class="control">
+              <button type="button" id="setup" hidden>Set Up Permissions…</button>
+              <p class="help" id="permissions-note">__APP_NAME__ needs Screen Recording, Accessibility and Microphone.</p>
+              <ol class="help" id="permission-steps" hidden>
+                <li>Open System Settings, then Privacy &amp; Security.</li>
+                <li>Under Screen &amp; System Audio Recording, turn on the program that started __APP_NAME__, such as Terminal. It reads the screen.</li>
+                <li>Under Device Control and Data Access, turn on the same program. Before macOS 27 this page is called Accessibility. It clicks and types.</li>
+                <li>Quit that program and start __APP_NAME__ again.</li>
+                <li>The first time you hold Talk on this page, allow the microphone in your browser.</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+
+        <h3>When you give a command</h3>
+        <div class="group">
+          <div class="row">
+            <div class="name"><label for="quick">Plain commands</label></div>
+            <div class="control"><input type="checkbox" role="switch" class="switch" id="quick">
+              <p class="help">Open, scroll, press, type and click by name run at once with no model. They pass the same checks.</p></div>
+          </div>
+          <div class="row">
+            <div class="name"><label for="aside">Work in the app behind</label></div>
+            <div class="control"><input type="checkbox" role="switch" class="switch" id="aside">
+              <p class="help">A command given on this page goes to the app you were in just before. This page comes back when it has an answer or needs you.</p></div>
+          </div>
+          <div class="row">
+            <div class="name"><label for="notify">Notify me</label></div>
+            <div class="control"><input type="checkbox" role="switch" class="switch" id="notify">
+              <p class="help">A notification from your Mac when a question or a confirmation is waiting.</p></div>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="row">
+            <div class="name"><span>Version</span></div>
+            <div class="control"><span class="value" id="version"></span></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="s-model" role="tabpanel" aria-labelledby="t-model" hidden>
+        <div class="group answers">
+          <span class="dot" id="answers-dot" aria-hidden="true"></span>
+          <strong id="sub" aria-live="polite">Connecting.</strong>
+          <span class="checked" id="answers-checked"></span>
+          <p class="help" id="privacy"></p>
+        </div>
+        <div class="group">
+          <div class="row">
+            <div class="name"><span id="l-source">Answered by</span></div>
+            <div class="control">
+              <div class="seg" role="group" aria-labelledby="l-source">
+                <button type="button" data-source="local">Local model</button>
+                <button type="button" data-source="claude">Claude</button>
+              </div>
+            </div>
+          </div>
+          <div class="row" id="f-model" hidden>
+            <div class="name"><label for="model">Local model</label></div>
+            <div class="control">
+              <div class="pair"><select id="model"></select><button type="button" id="reload" title="Load the list again">Reload</button></div>
+              <p class="help" id="model-note"></p>
+            </div>
+          </div>
+          <div class="row" id="f-claude-model" hidden>
+            <div class="name"><label for="claude-model">Claude model</label></div>
+            <div class="control">
+              <select id="claude-model">
+                <option value="">Let Claude Code pick</option>
+                <option value="opus">Opus</option>
+                <option value="sonnet">Sonnet</option>
+                <option value="haiku">Haiku</option>
+              </select>
+            </div>
+          </div>
+          <div class="row" id="f-effort" hidden>
+            <div class="name"><label for="effort">Thinking effort</label></div>
+            <div class="control">
+              <select id="effort">
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="xhigh">Extra high</option>
+                <option value="max">Maximum</option>
+              </select>
+              <p class="help">Lower answers faster. Higher thinks longer before each step.</p>
+            </div>
+          </div>
+          <div class="row" id="f-claude" hidden>
+            <div class="name"><label for="claude-auth">Claude is paid by</label></div>
+            <div class="control">
+              <select id="claude-auth">
+                <option value="plan">Your Claude plan sign-in</option>
+                <option value="api_key">An API key, per use</option>
+              </select>
+            </div>
+          </div>
+          <div class="row" id="f-think" hidden>
+            <div class="name"><label for="thinking">Think first</label></div>
+            <div class="control"><input type="checkbox" role="switch" class="switch" id="thinking">
+              <p class="help">Slower, and sometimes more careful. Only for models that can.</p></div>
+          </div>
+          <div class="row" id="f-shots" hidden>
+            <div class="name"><label for="shots">Screenshots</label></div>
+            <div class="control"><input type="checkbox" role="switch" class="switch" id="shots">
+              <p class="help">Give the model a picture of the screen as well as the list of what is on it.</p></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="s-voice" role="tabpanel" aria-labelledby="t-voice" hidden>
+        <div class="group">
+          <div class="row">
+            <div class="name"><label for="voice">Voice input</label></div>
+            <div class="control">
+              <select id="voice">
+                <option value="app">This app's mic, turned into words first</option>
+                <option value="handy">Handy, anywhere on the Mac</option>
+                <option value="direct">Audio straight to the model</option>
+              </select>
+              <p class="help" id="voice-note"></p>
+            </div>
+          </div>
+          <div class="row" id="f-audio" hidden>
+            <div class="name"><label for="audio">This model takes audio</label></div>
+            <div class="control"><input type="checkbox" role="switch" class="switch" id="audio">
+              <p class="help">Turn it on only for a local model that accepts sound.</p></div>
+          </div>
+          <div class="row">
+            <div class="name"><label for="speak">Read aloud</label></div>
+            <div class="control">
+              <select id="speak">
+                <option value="off">Nothing</option>
+                <option value="needs">Questions and confirmations</option>
+                <option value="all">Everything on a card</option>
+              </select>
+            </div>
+          </div>
+          <div class="row" id="f-stt">
+            <div class="name"><label for="speech-model">Speech to text</label></div>
+            <div class="control">
+              <select id="speech-model" disabled></select>
+              <p class="help" id="stt-note" aria-live="polite"></p>
+              <p class="help" id="stt-instead" hidden>A model picked here is used instead.</p>
+              <p class="help" id="stt-install" hidden></p>
+              <p class="help" id="stt-more" hidden><button type="button" class="link" id="stt-all" aria-expanded="false" aria-controls="stt-rest"></button></p>
+            </div>
+          </div>
+        </div>
+        <div id="stt-rest" hidden>
+          <h3>Speech models Handy knows</h3>
+          <div id="stt-list"></div>
+          <p class="help">To add a model, download it in Handy, under Settings, then Models.</p>
+        </div>
+      </div>
+
+      <div id="s-safety" role="tabpanel" aria-labelledby="t-safety" hidden>
+        <div class="group">
+          <div class="row">
+            <div class="name"><label for="auto">Auto mode</label></div>
+            <div class="control"><input type="checkbox" role="switch" class="switch" id="auto"><p class="help" id="auto-note"></p></div>
+          </div>
+          <div class="row">
+            <div class="name"><label for="voice-confirm">Spoken yes and no</label></div>
+            <div class="control"><input type="checkbox" role="switch" class="switch" id="voice-confirm">
+              <p class="help">Saying go or cancel answers a confirmation. Paying and deleting always take a click.</p></div>
+          </div>
+        </div>
+        <h3>Always on</h3>
+        <div class="group" id="lists-note">
+          <div class="row"><div class="name"><span>Passwords</span></div><div class="control"><span class="value">Never typed.</span></div></div>
+          <div class="row"><div class="name"><span>Password managers</span></div><div class="control"><span class="value">Never looked at.</span></div></div>
+          <div class="row"><div class="name"><span>Words and apps that ask first</span></div>
+            <div class="control"><span class="value">The lists are in settings.json, in the __HOME_FOLDER__ folder in your home folder.</span></div></div>
+        </div>
+      </div>
+
+      <div id="s-command" role="tabpanel" aria-labelledby="t-command" hidden>
+        <div class="group command" id="command">
+          <form id="form">
+            <button class="mic" id="mic" type="button" aria-pressed="false" title="Hold to talk"><svg class="icon" aria-hidden="true"><use href="#i-voice"/></svg><span id="mic-label">Talk</span></button>
+            <input type="text" id="text" placeholder="Say or type what to do on this Mac" autocomplete="off" aria-label="__APP_NAME__ command">
+            <button id="send" type="submit">Send</button>
+            <div class="statusline">
+              <div class="status" id="status" role="status" aria-live="polite"></div>
+              <button id="stop" type="button" hidden>Stop</button>
+            </div>
+            <p class="help" id="hint">Hold Talk, or hold Space, and speak. Say stop to stop. Plain commands like open Safari run at once. A command given here goes to the app you were in just before.</p>
+          </form>
+        </div>
+        <h3>Messages</h3>
+        <div class="cards" id="cards"></div>
+        <p class="empty" id="empty">Nothing to show. Only a final answer, a question, a confirmation or an error appears here.</p>
+      </div>
+
+      <div id="s-saved" role="tabpanel" aria-labelledby="t-saved" hidden>
+        <div id="saved"></div>
+        <p class="empty" id="saved-note">No saved commands yet. After a command works, say: save that as, and a name. Then say: run, and the name.</p>
+      </div>
+
+      <div id="s-activity" role="tabpanel" aria-labelledby="t-activity" hidden>
+        <div id="stats" hidden></div>
+        <div id="activity" hidden></div>
+        <p class="empty" id="activity-note">Nothing yet. Each command you give adds a line here.</p>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+const TOKEN = "__LURCH_TOKEN__";
+const APP_NAME = document.documentElement.dataset.app;
+const OVERLAY = location.pathname === "/overlay";
+if (OVERLAY) document.documentElement.classList.add("overlay");
+const desktop = window.webkit?.messageHandlers?.voiceApp;     // there only inside the desktop app
+if (desktop) document.documentElement.classList.add("in-app");
+const $ = (id) => document.getElementById(id);
+let state = null, seq = 0, showAll = false, opened = new Set(), models = null, wasRunning = false, offline = false;
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { "X-Lurch-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.message || data.error || "Request failed"), { data });
+  return data;
+}
+
+function el(tag, attrs = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids) node.append(kid);
+  return node;
+}
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(document.createElementNS("http://www.w3.org/2000/svg", "use"));
+  svg.firstChild.setAttribute("href", "#i-" + name);
+  return svg;
+}
+
+// ---- the sidebar: 1 section at a time, and the choice is kept between visits
+const tabs = [...document.querySelectorAll("[data-section]")];
+const kept = {                                  // a browser that keeps nothing starts at the first section each time
+  get section() { try { return localStorage.getItem("settings-section"); } catch { return null; } },
+  set section(name) { try { localStorage.setItem("settings-section", name); } catch { /* nothing to keep it in */ } },
+};
+const LOADS = { model: () => Promise.all([loadModels(), loadLastClaude()]), voice: () => loadSpeech(), saved: () => loadSaved(),
+                activity: () => loadActivity() };
+let section = "";
+
+function loadSection() { LOADS[section]?.().catch(() => {}); }
+
+function showSection(name) {
+  if (section === name) return;
+  const left = $("s-" + section);
+  const refocus = left?.contains(document.activeElement);
+  if (desktop) setCapture(false, "Nothing changed.");
+  section = name;
+  for (const tab of tabs) {
+    const on = tab.dataset.section === name;
+    tab.setAttribute("aria-selected", String(on));
+    tab.tabIndex = on ? 0 : -1;                 // 1 stop for Tab; the arrow keys move inside the sidebar
+    $("s-" + tab.dataset.section).hidden = !on;
+    if (on) $("title").textContent = tab.textContent;
+  }
+  if (refocus) $("t-" + name).focus();
+  $("scroll").scrollTop = 0;
+  if (!OVERLAY) { kept.section = name; loadSection(); }
+  if (state) renderFoot();
+}
+
+for (const tab of tabs) tab.addEventListener("click", () => showSection(tab.dataset.section));
+$("nav").addEventListener("keydown", (ev) => {
+  const at = tabs.indexOf(ev.target);
+  const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: tabs.length - 1 }[ev.key];
+  if (at < 0 || to === undefined) return;
+  ev.preventDefault();
+  if (!tabs[to]) return;
+  tabs[to].focus();
+  showSection(tabs[to].dataset.section);
+});
+
+// the foot of the sidebar: what is happening now, in view whichever section is open
+function renderFoot() {
+  const here = section === "command", count = state.cards.length, run = state.run;
+  const waiting = state.cards.find((c) => c.waiting);
+  let says = count ? `${count} message${count === 1 ? "" : "s"}` : "Ready", dot = "ok";
+  if (offline) [says, dot] = ["Not answering", "bad"];
+  else if (waiting) [says, dot] = [waiting.kind === "confirm" ? "Needs your Go" : "Asks you a question", "warn"];
+  else if (state.running) {                     // "mcp": another program drives the screen
+    says = run?.via === "mcp" ? `${run.source} is using the screen` : here ? "Working" : state.status || "Working";
+    dot = "live";
+  } else if (state.listening) [says, dot] = ["Listening", "live"];
+  $("foot-says").textContent = says;
+  $("foot-dot").className = "dot " + dot;
+  $("foot-show").hidden = here || offline || !count;
+  $("foot-stop").hidden = here || offline || !state.running;
+}
+
+const KIND = { answer: "Answer", question: "Question", confirm: "Needs your Go", error: "Problem" };
+
+function renderCards() {
+  const box = $("cards");
+  const all = state.cards.slice().reverse();              // newest on top
+  const shown = showAll ? all : all.slice(0, 3);
+  box.replaceChildren();
+  for (const card of shown) {
+    const open = opened.has(card.id);
+    const node = el("div", { class: "card " + card.kind },
+      el("span", { class: "kind" }, KIND[card.kind] || card.kind),
+      el("button", { class: "x", type: "button", "aria-label": "Close this message",
+                     onclick: () => api("POST", `/voice/cards/${card.id}/dismiss`, {}) }, icon("close")),
+      el("div", { class: "text" }, open && card.more ? card.more : wordsOf(card)));
+    if (card.more) {
+      node.append(el("div", { class: "acts" }, el("button", { class: "link", type: "button", onclick: () => {
+        open ? opened.delete(card.id) : opened.add(card.id); renderCards(); } }, open ? "Show less" : "Show more")));
+    }
+    if (setup && card.setup) {
+      node.append(el("div", { class: "acts" }, el("button", { type: "button", onclick: openSetup }, "Set Up Permissions…")));
+    }
+    if (card.buttons.length) {
+      node.append(el("div", { class: "acts" }, ...card.buttons.map((b) =>
+        el("button", { type: "button", class: b.id === "go" ? "primary" : "",
+                       onclick: () => api("POST", `/voice/cards/${card.id}/answer`, { reply: b.id }) }, b.label))));
+    }
+    if (card.kind === "question" && card.waiting) {
+      node.append(el("div", { class: "acts fold" }, "Say or type your answer above."));
+    }
+    if (card.kind === "confirm" && card.waiting && card.strict) {
+      node.append(el("div", { class: "acts fold" }, "This one takes a click. A spoken yes doesn't count."));
+    }
+    box.append(node);
+  }
+  const hidden = all.length - shown.length;
+  if (hidden > 0 || (showAll && all.length > 3)) {
+    box.append(el("button", { class: "link fold", type: "button", onclick: () => { showAll = !showAll; renderCards(); } },
+      showAll ? "Show the newest 3" : `${hidden} more`));
+  }
+  $("empty").hidden = all.length > 0;
+}
+
+// the switches and pop-ups that hold 1 setting each: the control's id, then the setting
+const SWITCHES = { auto: "auto_mode", quick: "quick_commands", aside: "step_aside", notify: "notify", thinking: "local_thinking",
+                   shots: "send_screenshots", "voice-confirm": "voice_confirm" };
+const CHOICES = { "claude-model": "claude_model", effort: "claude_effort", "claude-auth": "claude_auth", voice: "voice_path", speak: "speak" };
+const USUAL_EFFORT = "low";                     // shown when the server doesn't say
+
+function renderSettings() {
+  const s = state.settings;
+  for (const b of document.querySelectorAll("[data-source]")) b.setAttribute("aria-pressed", String(b.dataset.source === s.source));
+  const local = s.source === "local";
+  for (const id of ["f-model", "f-think", "f-shots"]) $(id).hidden = !local;
+  for (const id of ["f-claude", "f-claude-model", "f-effort"]) $(id).hidden = local;
+  for (const [id, key] of Object.entries(SWITCHES)) $(id).checked = s[key];
+  for (const [id, key] of Object.entries(CHOICES)) {
+    const value = s[key] ?? (id === "effort" ? USUAL_EFFORT : "");
+    if (![...$(id).options].some((o) => o.value === value)) $(id).append(el("option", { value }, value));    // set in settings.json
+    $(id).value = value;
+  }
+  $("auto-note").textContent = s.auto_mode
+    ? "On. It clicks and types by itself, and stops before anything that sends, submits, books, pays or deletes."
+    : "Off. Every click and keystroke asks you first.";
+  $("voice-note").textContent = {
+    app: "Hold Talk on this page and speak. A script that posts text here works the same way.",
+    handy: "Handy's hook sends each transcript here. " + (s.wake_words.length
+      ? `One that starts with ${s.wake_words.map((w) => `"${w}"`).join(" or ")} becomes a command.`
+      : "No wake word is set in settings.json, so none becomes a command."),
+    direct: "Works only with a local model on oMLX that accepts audio.",
+  }[s.voice_path];
+  $("f-stt").hidden = s.voice_path === "direct";        // this app's mic and the bubble's use it either way
+  if ($("f-stt").hidden) $("stt-rest").hidden = true;
+  const picked = s.local_model;
+  $("f-audio").hidden = !(s.voice_path === "direct" && local && picked);
+  $("audio").checked = !!picked && s.audio_models.includes(picked.id);
+}
+
+function renderModels() {
+  const select = $("model");
+  const picked = state.settings.local_model;
+  select.replaceChildren(el("option", { value: "" }, "Pick a model"));
+  const notes = [];
+  for (const group of models.groups) {
+    const og = el("optgroup", { label: group.label });
+    if (!group.models.length) og.append(el("option", { disabled: true }, group.note || "No models"));
+    for (const m of group.models) {
+      og.append(el("option", { value: group.source + "|" + m.id,
+        selected: !!picked && picked.source === group.source && picked.id === m.id }, m.label));
+    }
+    if (group.note) notes.push(group.note);
+    select.append(og);
+  }
+  $("model-note").textContent = notes.join(". ");
+}
+
+function render() {
+  $("offline").hidden = true;
+  renderAnswering();
+  renderShortcut();
+  renderPermissions();
+  $("version").textContent = `${APP_NAME} ${state.version}`;
+  $("practice").hidden = state.backend !== "dry-run";
+  $("status").textContent = state.running ? (state.status || "Working") : "";
+  $("status").classList.toggle("on", state.running);
+  $("stop").hidden = !state.running;
+  const waiting = state.cards.some((c) => c.kind === "question" && c.waiting);
+  $("send").disabled = state.running && !waiting;
+  $("send").textContent = waiting ? "Answer" : "Send";
+  $("send").className = $("send").disabled ? "" : "primary";       // while a Go waits, Go is the 1 filled button
+  renderCards();
+  renderSettings();
+  renderFoot();
+  if (wasRunning && !state.running && !OVERLAY) loadSection();     // a command just ended: bring the lists up to date
+  wasRunning = state.running;
+  if (OVERLAY) {
+    const visible = state.running || state.cards.length > 0;
+    $("command").hidden = !state.running;
+    // the floating window sizes itself to what is shown, and hides when there is nothing
+    const height = Math.ceil(document.querySelector("main").getBoundingClientRect().height);
+    window.webkit?.messageHandlers?.lurchSize?.postMessage({ visible, height });
+  }
+}
+
+// which model answers, in the words the desktop app uses too, and whether it answered the last check
+let lastClaude = null;                          // the newest command on record that Claude ran to its end
+
+function renderAnswering() {
+  const a = state.settings.answering, picked = state.settings.local_model;
+  if (a.kind === "claude") $("sub").textContent = `${a.label} answers`;
+  else if (a.where) $("sub").textContent = `${a.label} answers, ${a.where}`;
+  else $("sub").textContent = `${a.label}. Pick one below.`;
+  $("privacy").textContent = a.kind === "claude" ? "Your command, the screen list and screenshots go to Anthropic."
+    : a.where === "on this Mac" ? "Nothing leaves this Mac."
+    : a.where ? "Your command, the screen list and screenshots leave this Mac." : "";
+  let dot = "", says = a.where ? "Not checked yet" : "";
+  if (a.kind === "claude") {                    // nothing asks Claude until a command does, so the last one is the check
+    if (lastClaude?.outcome === "done") [dot, says] = ["ok", `Answered ${when(lastClaude.time)}`];
+  } else if (picked && models) {
+    const group = models.groups.find((g) => g.source === picked.source);
+    if (group?.models.some((m) => m.id === picked.id)) [dot, says] = ["ok", "Ready"];
+    else [dot, says] = ["warn", group?.models.length ? "Not in the list of models" : "Not running"];
+  }
+  $("answers-dot").className = "dot " + dot;
+  $("answers-checked").textContent = says;
+}
+
+const when = (time) => {                        // "2026-12-21 23:45:30" as "Dec 21, 11:45 PM"
+  const date = new Date(String(time).replace(" ", "T"));
+  return Number.isNaN(date.getTime()) ? String(time)
+    : date.toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+};
+
+async function loadLastClaude() {
+  const { runs } = await api("GET", "/voice/activity");
+  lastClaude = runs.find((r) => String(r.model).startsWith("claude:") && r.outcome !== "stopped") || null;
+  renderAnswering();
+}
+
+async function loadModels() {
+  models = await api("GET", "/voice/models");
+  renderModels();
+  renderAnswering();
+}
+
+// ---- the 3 permissions: the desktop app has a window that walks through them; a browser gets the written steps
+const setup = window.webkit?.messageHandlers?.lurch;
+const openSetup = () => setup.postMessage({ action: "openSetup" });
+// inside the app a message about a missing permission has a button beside it, so its words leave out the way to the menu
+function wordsOf(card) { return (setup && card.setup) || card.text; }
+$("setup").hidden = !setup;
+$("permission-steps").hidden = !!setup;
+$("setup").addEventListener("click", openSetup);
+const NEEDED = $("permissions-note").textContent;
+
+function renderPermissions() {                  // a message about a missing permission shows here too, for as long as it is open
+  const card = state.cards.find((c) => c.kind === "error" && /permission|screen recording|accessibility/i.test(c.text));
+  $("permissions-note").textContent = card ? wordsOf(card) : NEEDED;
+  $("permissions-note").classList.toggle("refused", !!card);
+}
+
+// ---- the shortcut: the desktop app holds the hot key, so only inside it can the keys be changed
+const MODIFIERS = [["ctrl", "Control", "ctrlKey"], ["option", "Option", "altKey"],
+                   ["cmd", "Command", "metaKey"], ["shift", "Shift", "shiftKey"]];    // the order they are written in
+let capturing = false, captured = "";
+
+const keyList = (chord) => chord.split("+").map((part) =>
+  MODIFIERS.find((m) => m[0] === part)?.[1] || (part === "space" ? "Space" : part.toUpperCase()));
+const keyNames = (chord) => keyList(chord).join(" + ");
+const OPENS = $("shortcut-result").textContent;
+
+function shortcutSays(text, refused = false) {
+  $("shortcut-result").textContent = text;
+  $("shortcut-result").classList.toggle("refused", refused);
+}
+
+function renderShortcut() {
+  const box = $("shortcut-keys");
+  box.replaceChildren(...(capturing ? ["Press the new keys"] : keyList(state.shortcut).map((name) => el("kbd", {}, name))));
+  box.setAttribute("aria-label", capturing ? "Press the new keys" : keyNames(state.shortcut));
+  box.classList.toggle("waiting", capturing);
+  $("shortcut-change").textContent = capturing ? "Cancel" : "Change";
+}
+
+function setCapture(on, says) {
+  if (capturing === on) return;
+  capturing = on;
+  desktop.postMessage({ type: "captureShortcut", on });    // the app lets go of its hot key while keys are read here
+  if (says) shortcutSays(says);
+  renderShortcut();
+}
+
+if (desktop) {
+  $("shortcut-change").hidden = false;
+  $("shortcut-change").addEventListener("click", () => setCapture(!capturing, capturing ? "Nothing changed."
+    : "Hold Control, Option, Command or Shift and press a letter, a digit, Space or F1 to F12. Escape cancels."));
+  // ahead of every other key handler, so no key pressed for the shortcut talks, stops a run or presses a button
+  window.addEventListener("keydown", (ev) => {
+    if (!capturing) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    if (/^(Control|Alt|Meta|Shift)/.test(ev.code)) return;       // still waiting for the key itself
+    captured = ev.code;
+    if (ev.code === "Escape") { setCapture(false, "Nothing changed."); return; }
+    // by the key's place on the keyboard: Option changes the character a key types
+    const found = /^(?:Key([A-Z])|Digit([0-9])|(Space)|(F(?:[1-9]|1[0-2])))$/.exec(ev.code);
+    const mods = MODIFIERS.filter((m) => ev[m[2]]).map((m) => m[0]);
+    if (!found) { shortcutSays("That key can't be used. Use a letter, a digit, Space or F1 to F12.", true); return; }
+    if (!mods.length) { shortcutSays("Hold Control, Option, Command or Shift while you press the key.", true); return; }
+    const chord = [...mods, found.slice(1).find(Boolean).toLowerCase()].join("+");
+    setCapture(false, `Checking ${keyNames(chord)}.`);
+    desktop.postMessage({ type: "setShortcut", shortcut: chord });
+  }, true);
+  window.addEventListener("keyup", (ev) => {
+    if (!capturing && ev.code !== captured) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    captured = "";
+  }, true);
+  // looking away ends the wait, so the app's hot key is never left switched off
+  window.addEventListener("blur", () => setCapture(false, "Nothing changed."));
+  window.addEventListener("pagehide", () => setCapture(false));
+  document.addEventListener("pointerdown", (ev) => {
+    if (ev.target !== $("shortcut-change")) setCapture(false, "Nothing changed.");
+  });
+  window.voiceAppShortcutResult = (result) => {
+    if (result.shortcut) state.shortcut = result.shortcut;          // the one in force now
+    if (result.ok) shortcutSays(OPENS);
+    else shortcutSays(result.reason || "Those keys weren't accepted, so the old shortcut stays.", true);
+    if (result.ok) report($("shortcut-keys").closest(".row"), "");
+    renderShortcut();
+  };
+} else {
+  shortcutSays("The shortcut is changed in the desktop app.");
+}
+
+// ---- speech to text: Handy's models
+const size = (m) => m.size_mb ? `${m.size_mb.toLocaleString("en")} MB` : "";
+const modelName = (m) => m.size_mb ? `${m.name} (${size(m)})` : m.name;
+
+function renderSpeech(data) {
+  const select = $("speech-model");
+  const here = data.models.filter((m) => m.downloaded);
+  select.replaceChildren(el("option", { value: "" }, "No Handy model picked"),
+    ...here.map((m) => el("option", { value: m.id }, modelName(m))));
+  if (data.chosen && !here.some((m) => m.id === data.chosen)) {     // picked once, and gone since
+    const known = data.models.find((m) => m.id === data.chosen);
+    select.append(el("option", { value: data.chosen }, `${known ? known.name : data.chosen}, not installed`));
+  }
+  select.value = data.chosen;
+  select.disabled = !here.length && !data.chosen;
+  $("stt-note").textContent = data.now;
+  $("stt-instead").hidden = !(here.length && !data.chosen && state.settings.transcribe_cmd.length);
+  let missing = data.installed ? data.problem : "";
+  if (data.install && !data.installed) {
+    missing = `Handy isn't installed on this Mac, so install it and then download ${modelName(data.install)} in it.`;
+  } else if (data.install && !data.problem) {
+    missing = `Handy has no speech model yet, so download ${modelName(data.install)} in Handy, under Settings, then Models.`;
+  }
+  $("stt-install").textContent = missing;
+  $("stt-install").hidden = !missing;
+  $("stt-more").hidden = !data.models.length;
+  $("stt-all").dataset.count = data.models.length;
+  speechList.show(data.models);
+  labelMore();
+}
+
+function labelMore() {
+  const open = !$("stt-rest").hidden;
+  $("stt-all").setAttribute("aria-expanded", String(open));
+  $("stt-all").textContent = open ? "Hide the list" : `Show all ${$("stt-all").dataset.count} models`;
+}
+
+async function loadSpeech() {
+  try {
+    renderSpeech(await api("GET", "/voice/speech-models"));
+  } catch (err) {
+    $("stt-note").textContent = "The list of speech models couldn't be loaded.";
+  }
+}
+
+// Each change saves at once. `report` puts "Saved" by its row for a moment, or says beside the control why not.
+function report(row, refused) {
+  row.querySelector(".saved-mark")?.remove();
+  row.querySelector(".help.refused[role=alert]")?.remove();
+  if (refused) {
+    row.querySelector(".control").append(el("p", { class: "help refused", role: "alert" }, refused));
+    return;
+  }
+  const mark = el("span", { class: "saved-mark", role: "status" }, "Saved");
+  row.querySelector(".name").append(mark);
+  setTimeout(() => mark.remove(), 2000);
+}
+
+async function save(patch, control) {
+  let refused = "";
+  try {
+    state.settings = (await api("POST", "/voice/settings", patch)).settings;
+  } catch (err) {
+    if (err.data?.settings) state.settings = err.data.settings;
+    // the server's own sentences end in a full stop; the rest name a setting the way the file spells it
+    const plain = (err.data?.problems || []).filter((p) => p.endsWith("."));
+    refused = plain.join(" ") || (err.data ? `${APP_NAME} didn't accept that choice, so the old one stays.`
+      : `${APP_NAME} isn't answering, so nothing was saved.`);
+  }
+  render();
+  if (models) renderModels();
+  report(control.closest(".row"), refused);
+}
+
+async function loop() {
+  for (;;) {
+    try {
+      state = await api("GET", `/voice/state?since=${seq}&wait=${offline ? 0 : 25}`);
+      seq = state.seq;
+      offline = false;
+      render();
+    } catch (err) {
+      offline = true;
+      $("offline").hidden = false;
+      renderFoot();
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+}
+
+// ---- lists: a table, and above more than 12 rows a find box, a sort and quick filters
+function table(columns, rows) {
+  const head = el("tr", {}, ...columns.map((c) => el("th", { scope: "col", class: c.num ? "num" : "" }, c.label)));
+  const body = rows.map((row) => el("tr", {}, ...columns.map((c) => {
+    const value = c.cell(row);
+    return el("td", { class: c.num ? "num" : c.whole ? "whole" : "" }, value instanceof Node ? value : String(value ?? ""));
+  })));
+  return el("div", { class: "group" }, el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)));
+}
+
+function listOf(box, { what, columns, text, sorts, filters = [] }) {
+  let rows = [], picked = "All";
+  const find = el("input", { type: "search", placeholder: `Find ${what}`, "aria-label": `Find ${what}`, oninput: () => draw() });
+  const sort = el("select", { "aria-label": `Sort ${what}`, onchange: () => draw() }, ...sorts.map((s) => el("option", {}, s.label)));
+  const quick = el("div", { class: "seg", role: "group", "aria-label": `Show ${what}` });
+  const tools = el("div", { class: "tools" }, find, sort, quick);
+  const out = el("div");
+  box.append(tools, out);
+  const all = [{ label: "All", test: () => true }, ...filters];
+
+  function draw() {
+    tools.hidden = rows.length <= 12;
+    if (tools.hidden) { find.value = ""; picked = "All"; }
+    quick.hidden = !filters.length;
+    quick.replaceChildren(...all.map((f) => el("button", { type: "button", "aria-pressed": String(f.label === picked),
+      onclick: () => { picked = f.label; draw(); quick.querySelector("[aria-pressed=true]").focus(); } },
+      `${f.label} ${rows.filter(f.test).length}`)));
+    const words = find.value.trim().toLowerCase();
+    const shown = rows.filter(all.find((f) => f.label === picked).test).filter((r) => text(r).toLowerCase().includes(words));
+    const order = sorts[sort.selectedIndex].by;
+    if (order) shown.sort(order);
+    out.replaceChildren(shown.length || !rows.length ? table(columns, shown)
+      : el("div", { class: "group none" }, "Nothing matches. ", el("button", { type: "button", class: "link", onclick: () => {
+        find.value = ""; picked = "All"; draw(); find.focus(); } }, "Show all")));
+  }
+  return { show(next) { rows = next; draw(); } };
+}
+
+const byName = (a, b) => a.name.localeCompare(b.name);
+const speechList = listOf($("stt-list"), {
+  what: "speech models", text: (m) => m.name,
+  columns: [{ label: "Model", cell: (m) => m.name }, { label: "Size", num: true, cell: size },
+            { label: "On this Mac", whole: true, cell: (m) => m.downloaded ? "Installed" : el("span", { class: "quiet" }, "Not installed") },
+            { label: "Handy recommends", cell: (m) => m.recommended ? "Yes" : "" }],
+  sorts: [{ label: "Installed first" }, { label: "Name, A to Z", by: byName },
+          { label: "Smallest first", by: (a, b) => (a.size_mb || 0) - (b.size_mb || 0) }],
+  filters: [{ label: "Installed", test: (m) => m.downloaded }, { label: "Recommended", test: (m) => m.recommended }],
+});
+
+const savedList = listOf($("saved"), {
+  what: "saved commands", text: (c) => c.name,
+  columns: [{ label: "Name", cell: (c) => c.name }, { label: "Steps", num: true, cell: (c) => c.steps },
+            { label: "", cell: (c) => el("div", { class: "pair" },
+              el("button", { type: "button", "aria-label": "Run " + c.name, onclick: () => { showSection("command"); command("run " + c.name); } }, "Run"),
+              el("button", { type: "button", "aria-label": "Forget " + c.name,
+                             onclick: async () => { await api("POST", "/voice/saved/delete", { name: c.name }); loadSaved(); } }, "Forget")) }],
+  sorts: [{ label: "Name, A to Z", by: byName }, { label: "Newest first", by: (a, b) => b.saved.localeCompare(a.saved) }],
+});
+
+async function loadSaved() {
+  const data = await api("GET", "/voice/saved");
+  savedList.show(data.saved);
+  $("saved").hidden = !data.saved.length;
+  $("saved-note").hidden = data.saved.length > 0;
+}
+
+const VOICES = { app: "This app", handy: "Handy", direct: "Direct" };
+function modelWords(row) {                       // "claude:opus" as "Claude Opus", "omlx:Qwen3.5-9B-MLX-4bit" by the name in the list
+  const [source, ...rest] = String(row.model || "none").split(":"), id = rest.join(":");
+  if (source === "none") return "Plain commands";
+  if (source === "claude") return id && id !== "default" ? "Claude " + id[0].toUpperCase() + id.slice(1) : "Claude";
+  return models?.groups.find((g) => g.source === source)?.models.find((m) => m.id === id)?.label || id || source;
+}
+
+$("stats").append(el("h3", {}, "How each model has done"));
+const statsList = listOf($("stats"), {
+  what: "models", text: modelWords,
+  columns: [{ label: "Model", cell: modelWords }, { label: "Voice", whole: true, cell: (r) => VOICES[r.voice_path] || r.voice_path },
+            { label: "Commands", num: true, cell: (r) => r.runs }, { label: "Done", num: true, cell: (r) => r.done },
+            { label: "Typical seconds", num: true, cell: (r) => r.median_seconds.toFixed(1) }],
+  sorts: [{ label: "Most used first" }, { label: "Fastest first", by: (a, b) => a.median_seconds - b.median_seconds }],
+});
+$("activity").append(el("h3", {}, "Newest commands"));
+const activityList = listOf($("activity"), {
+  what: "commands", text: (r) => String(r.command || ""),
+  columns: [{ label: "When", whole: true, cell: (r) => when(r.time) }, { label: "Command", cell: (r) => r.command },
+            { label: "Outcome", cell: (r) => el("span", { class: "outcome " + r.outcome, title: r.error || "" }, r.outcome) },
+            { label: "Seconds", num: true, cell: (r) => Number(r.seconds || 0).toFixed(1) }],
+  sorts: [{ label: "Newest first" }, { label: "Oldest first", by: (a, b) => a.time.localeCompare(b.time) },
+          { label: "Slowest first", by: (a, b) => b.seconds - a.seconds }],
+  filters: [{ label: "Done", test: (r) => r.outcome === "done" }, { label: "Stopped", test: (r) => r.outcome === "stopped" },
+            { label: "Error", test: (r) => r.outcome === "error" }],
+});
+
+async function loadActivity() {
+  const [runs, stats] = await Promise.all([api("GET", "/voice/activity"), api("GET", "/voice/stats")]);
+  statsList.show(stats.rows);
+  activityList.show(runs.runs);
+  $("stats").hidden = !stats.rows.length;
+  $("activity").hidden = !runs.runs.length;
+  $("activity-note").hidden = runs.runs.length > 0;
+}
+
+// ---- commands
+function flash(text) {                 // a word in the status line when nothing is running, gone in a moment
+  $("status").textContent = text;
+  clearTimeout(flash.timer);
+  flash.timer = setTimeout(() => { if (!state.running) $("status").textContent = ""; }, 4000);
+}
+
+async function command(text, via = "typed") {
+  try {
+    const res = await api("POST", "/voice/command", { text, via });
+    if (res.needs_click) flash("This one needs a click on Go");
+    return true;
+  } catch (err) {
+    flash(err.message);
+    return false;
+  }
+}
+
+$("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  if (await command(text)) $("text").value = "";
+});
+
+// ---- the mic: hold to talk, 16 kHz mono WAV, sent to this app only
+function encodeWav(chunks, fromRate, toRate = 16000) {
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const input = new Float32Array(total);
+  let at = 0;
+  for (const c of chunks) { input.set(c, at); at += c.length; }
+  const ratio = fromRate / toRate;
+  const length = Math.floor(total / ratio);
+  const buffer = new ArrayBuffer(44 + length * 2);
+  const view = new DataView(buffer);
+  const text = (pos, str) => { for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i)); };
+  text(0, "RIFF"); view.setUint32(4, 36 + length * 2, true); text(8, "WAVE"); text(12, "fmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, toRate, true); view.setUint32(28, toRate * 2, true); view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true); text(36, "data"); view.setUint32(40, length * 2, true);
+  for (let i = 0; i < length; i++) {
+    const pos = i * ratio, left = Math.floor(pos), right = Math.min(left + 1, total - 1);
+    const sample = input[left] + (input[right] - input[left]) * (pos - left);
+    view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample)) * 0x7fff, true);
+  }
+  return buffer;
+}
+window.lurchVoice = { encodeWav };
+
+let rec = null;
+async function micStart() {
+  if (rec) return;
+  showSection("command");
+  if (!navigator.mediaDevices?.getUserMedia) { flash("This browser can't use the mic here."); return; }
+  rec = { chunks: [], pending: true };
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (ctx.state === "suspended") await ctx.resume();     // some browsers start it asleep
+    const source = ctx.createMediaStreamSource(stream);
+    const node = ctx.createScriptProcessor(4096, 1, 1);
+    const mine = rec;
+    node.onaudioprocess = (e) => mine.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    source.connect(node); node.connect(ctx.destination);
+    Object.assign(rec, { stream, ctx, source, node, pending: false, limit: setTimeout(micStop, 60000) });
+    $("mic").setAttribute("aria-pressed", "true");
+    $("mic-label").textContent = "Listening";
+    if (rec.released) micStop(rec.dropped === true);     // the key was let go while the mic was still opening
+  } catch (err) {
+    rec = null;
+    flash("The mic is blocked. Allow it for this page in your browser.");
+  }
+}
+
+async function micStop(discard) {
+  if (!rec) return;
+  if (rec.pending) { rec.released = true; rec.dropped = discard === true; return; }
+  const done = rec;
+  rec = null;
+  clearTimeout(done.limit);
+  done.node.disconnect(); done.source.disconnect();
+  for (const track of done.stream.getTracks()) track.stop();
+  const rate = done.ctx.sampleRate;
+  done.ctx.close();
+  $("mic").setAttribute("aria-pressed", "false");
+  $("mic-label").textContent = "Talk";
+  const samples = done.chunks.reduce((n, c) => n + c.length, 0);
+  if (discard === true) { flash("Stopped listening. Nothing was sent."); return; }
+  if (samples < rate * 0.3) return;     // a tap, not a sentence
+  flash("Working out what you said");
+  try {
+    const res = await fetch("/voice/speech", { method: "POST", headers: { "X-Lurch-Token": TOKEN, "Content-Type": "audio/wav" },
+                                              body: encodeWav(done.chunks, rate) });
+    const data = await res.json().catch(() => ({}));
+    if (data.heard) flash("Heard: " + data.heard);
+    else flash(data.error || data.message || "I didn't catch that.");
+    if (data.needs_click) flash("This one needs a click on Go");
+  } catch (err) {
+    flash(`${APP_NAME} isn't answering.`);
+  }
+}
+
+const mic = $("mic");
+mic.addEventListener("pointerdown", (ev) => { ev.preventDefault(); micStart(); });
+mic.addEventListener("pointerup", () => micStop());
+// if the window loses focus mid-sentence, the key's release never arrives: stop, and send nothing half-heard
+window.addEventListener("blur", () => micStop(true));
+document.addEventListener("visibilitychange", () => { if (document.hidden) micStop(true); });
+mic.addEventListener("pointerleave", () => { if (rec && !rec.pending) micStop(); });
+mic.addEventListener("keydown", (ev) => { if ((ev.key === " " || ev.key === "Enter") && !ev.repeat) { ev.preventDefault(); micStart(); } });
+mic.addEventListener("keyup", (ev) => { if (ev.key === " " || ev.key === "Enter") micStop(); });
+const typing = (node) => node && (["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(node.tagName) || node.isContentEditable);
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && state && state.running) api("POST", "/voice/stop", {});
+  if (ev.key === " " && !ev.repeat && !typing(ev.target)) { ev.preventDefault(); micStart(); }
+});
+document.addEventListener("keyup", (ev) => { if (ev.key === " " && !typing(ev.target)) micStop(); });
+
+for (const id of ["stop", "foot-stop"]) $(id).addEventListener("click", () => api("POST", "/voice/stop", {}));
+$("foot-show").addEventListener("click", () => showSection("command"));
+$("reload").addEventListener("click", loadModels);
+for (const [id, key] of Object.entries(SWITCHES)) $(id).addEventListener("change", (ev) => save({ [key]: ev.target.checked }, ev.target));
+for (const [id, key] of Object.entries(CHOICES)) $(id).addEventListener("change", (ev) => save({ [key]: ev.target.value }, ev.target));
+$("speech-model").addEventListener("change", async (ev) => { await save({ speech_model: ev.target.value }, ev.target); loadSpeech(); });
+$("stt-all").addEventListener("click", () => {
+  const open = $("stt-rest").hidden;
+  $("stt-rest").hidden = !open;
+  labelMore();
+  if (open) $("stt-list").querySelector("input").focus();       // it is out of reach, and stays put, above a short list
+});
+// back from Handy after a download: read the list again
+window.addEventListener("focus", () => { if (section === "voice") loadSpeech(); });
+$("model").addEventListener("change", (ev) => {
+  const [source, ...rest] = ev.target.value.split("|");
+  save({ local_model: ev.target.value ? { source, id: rest.join("|") } : null }, ev.target);
+});
+$("model").addEventListener("focus", loadModels);         // the list is read again each time it gets focus
+$("audio").addEventListener("change", (ev) => {
+  const id = state.settings.local_model.id;
+  const set = new Set(state.settings.audio_models);
+  ev.target.checked ? set.add(id) : set.delete(id);
+  save({ audio_models: [...set] }, ev.target);
+});
+for (const b of document.querySelectorAll("[data-source]")) {
+  b.addEventListener("click", async () => { await save({ source: b.dataset.source }, b); if (b.dataset.source === "local") loadModels(); });
+}
+
+// a pop-up chosen from with the mouse lets go of the focus, as a Mac's own does; one opened by key keeps its ring
+let byMouse = false;
+document.addEventListener("pointerdown", () => { byMouse = true; }, true);
+document.addEventListener("keydown", () => { byMouse = false; }, true);
+document.addEventListener("change", (ev) => { if (byMouse && ev.target.tagName === "SELECT") ev.target.blur(); });
+
+(async () => {
+  while (!state) {
+    try { state = await api("GET", "/voice/state"); }
+    catch { $("offline").hidden = false; await new Promise((r) => setTimeout(r, 1500)); }
+  }
+  seq = state.seq;
+  render();
+  showSection(OVERLAY ? "command" : tabs.some((t) => t.dataset.section === kept.section) ? kept.section : desktop ? "general" : "command");
+  if (!OVERLAY && section !== "model") loadModels().catch(() => {});
+  loop();
+})();
+</script>
+</body>
+</html>

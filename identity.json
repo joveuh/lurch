@@ -1,0 +1,7 @@
+{
+  "name": "Lurch",
+  "bundle_id": "local.lurch",
+  "executable": "Lurch",
+  "home_folder": ".lurch",
+  "legacy_home_folders": [".tars-voice"]
+}

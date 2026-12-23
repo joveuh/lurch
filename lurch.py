@@ -1,0 +1,6012 @@
+#!/usr/bin/env python3
+"""Talk to your Mac, and it does the clicking and typing.
+
+A standalone app in one file, Python standard library only. It runs as a small
+local server on 127.0.0.1 and serves its own page, so nothing else is needed to
+use it. You speak or type a command. A model looks at the screen through one set
+of screen tools and acts on it. Risky steps wait for your Go, and the screen
+shows only what you need: one status line, and a card for a final answer, a
+question, a confirmation or an error.
+
+Commands:
+  lurch.py app                               start it and open its page
+  lurch.py serve [--port 51236] [--dry-run]   run the server only
+  lurch.py run "open Notes and type hello"   one command in the terminal
+  lurch.py models                            list local models
+  lurch.py doctor                            check what this Mac has
+  lurch.py bench [--all] [--pick]            try local models on a pretend screen
+  lurch.py stats                             how each model has done so far
+  lurch.py stop                              stop the running command
+  lurch.py quit                              stop the server
+  lurch.py listen                            start listening through Handy
+  lurch.py autostart on|off|status           start at login, or not
+  lurch.py mcp                               screen tools for Claude Code or Codex
+  lurch.py token                             print the server's token
+  lurch.py handy-hook                        Handy's transcription hook
+
+Model sources:
+  local   a model served by oMLX or Ollama on this Mac. Nothing leaves the Mac.
+  claude  Claude Code headless (`claude -p`), on the Max plan login or an API key.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import base64
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from html import escape as html_escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+VERSION = "0.2.0"
+DEFAULT_PORT = 51236
+
+
+def code_version() -> str:
+    """A fingerprint of this program's own file, so a server can say which code it was started from."""
+    try:
+        return hashlib.sha1(Path(__file__).resolve().read_bytes()).hexdigest()[:16]
+    except OSError:
+        return ""
+
+
+LOADED_CODE = code_version()                  # read once, when the program starts: the code this process runs
+TOKEN_HEADER = "X-Lurch-Token"
+APP_KEY_HEADER = "X-Lurch-App-Key"     # only the desktop app has its value; no page ever does
+APP_KEY_NAME = "LURCH_APP_KEY"              # where the app puts it when it starts the server
+APP_KEY_LENGTH = 32                         # a shorter one is ignored
+
+
+def from_env(name: str) -> str | None:
+    """LURCH_<name> from the environment, or TARS_VOICE_<name>, which is what it was called until 2026-12-21."""
+    return os.environ.get("LURCH_" + name) or os.environ.get("TARS_VOICE_" + name)
+
+
+# ---------------------------------------------------------------------------
+# The app's name and what hangs on it: identity.json, beside this file
+# ---------------------------------------------------------------------------
+
+IDENTITY_FALLBACK = {"name": "Voice App", "bundle_id": "local.voice-app", "executable": "VoiceApp",
+                     "home_folder": ".lurch", "legacy_home_folders": [".tars-voice"]}
+OLD_NAME = "TARS Voice"                 # what it was called before; a page or window may still carry it
+OLD_WAKE_WORD = "tars"                  # what it answered to under that name, and still does
+
+
+def _plain_folder(name) -> bool:
+    return isinstance(name, str) and name not in ("", ".", "..") and "/" not in name and "\0" not in name
+
+
+def load_identity(path: Path | None = None) -> dict:
+    """identity.json as a dict. A missing or unreadable file, or a value that can't be used, falls back."""
+    out = dict(IDENTITY_FALLBACK)
+    try:
+        data = json.loads((path or Path(__file__).resolve().with_name("identity.json")).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return out
+    if not isinstance(data, dict):
+        return out
+    for key in ("name", "bundle_id", "executable"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            out[key] = value.strip()
+    if _plain_folder(data.get("home_folder")):
+        out["home_folder"] = data["home_folder"]
+    if isinstance(data.get("legacy_home_folders"), list):
+        out["legacy_home_folders"] = [f for f in data["legacy_home_folders"] if _plain_folder(f)]
+    return out
+
+
+IDENTITY = load_identity()
+APP_NAME = IDENTITY["name"]
+SPOKEN_NAMES = tuple(dict.fromkeys((APP_NAME.lower(), OLD_WAKE_WORD)))     # what a person may call it before a command
+NAME_WORDS = tuple(word for name in SPOKEN_NAMES for word in name.split())
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+DEFAULT_STOP_WORDS = [
+    "send", "resend", "submit", "book", "booking", "reserve", "reservation", "pay", "payment", "buy",
+    "purchase", "order", "checkout", "check out", "delete", "deletion", "remove", "trash", "erase",
+    "post", "publish", "apply", "confirm", "sign", "transfer", "donate", "subscribe", "unsubscribe",
+    "quit", "log out", "logout", "shut down", "restart",
+]
+DEFAULT_ASK_APPS = [
+    "System Settings", "System Preferences", "Terminal", "iTerm2", "iTerm", "Ghostty", "Warp", "kitty",
+    "Alacritty", "WezTerm", "Hyper", "Tabby", "Rio",
+    # these run whatever is typed into them
+    "Script Editor", "Automator", "Shortcuts", "Disk Utility",
+]
+# Never looked at and never touched: what is on screen there is nobody else's business.
+DEFAULT_BLOCKED_APPS = [
+    "Passwords", "Keychain Access", "1Password", "1Password 7", "Bitwarden", "Dashlane", "LastPass",
+]
+DEFAULT_ENTER_SENDS_APPS = [
+    "Messages", "Mail", "Slack", "Discord", "WhatsApp", "Telegram", "Signal",
+    "Microsoft Teams", "Teams", "Messenger", "Microsoft Outlook", "Outlook",
+]
+# Editors with a terminal inside: here Return can run a command.
+DEFAULT_ENTER_RUNS_APPS = [
+    "Visual Studio Code", "Code", "Cursor", "Windsurf", "Zed", "Xcode", "Nova", "Sublime Text",
+    "PyCharm", "IntelliJ IDEA", "WebStorm", "RStudio",
+]
+DEFAULT_DELETE_ASKS_APPS = [
+    "Mail", "Photos", "Calendar", "Reminders", "Contacts", "Finder", "Microsoft Outlook", "Outlook",
+]
+RISKY_HOTKEYS = {
+    "cmd+shift+d": "can send", "cmd+delete": "can delete", "cmd+backspace": "can delete",
+    "cmd+shift+delete": "can delete", "cmd+shift+backspace": "can delete",
+    "cmd+alt+shift+delete": "can delete", "cmd+alt+shift+backspace": "can delete",
+    "cmd+q": "can quit the app", "cmd+alt+esc": "can force an app to quit",
+    "cmd+alt+escape": "can force an app to quit", "cmd+ctrl+q": "can lock the screen",
+    "cmd+shift+q": "can log you out", "cmd+alt+shift+q": "can log you out",
+    # Spotlight and other launchers: what is typed there can open anything
+    "cmd+space": "opens a launcher", "alt+space": "opens a launcher", "ctrl+space": "opens a launcher",
+    "cmd+alt+space": "opens a launcher",
+}
+# Key combinations that paste. What is on the clipboard is unknown, so they are judged like typing.
+PASTE_HOTKEYS = ("cmd+v", "cmd+shift+v", "cmd+alt+v", "cmd+alt+shift+v")
+# In a text field macOS reads these the way it reads the key named.
+CTRL_EDIT_KEYS = {"ctrl+m": "return", "ctrl+j": "return", "ctrl+o": "return", "ctrl+h": "delete",
+                  "ctrl+d": "forwarddelete", "ctrl+k": "delete", "ctrl+w": "delete", "ctrl+u": "delete"}
+# Hotkeys that leave the keyboard where it was.
+KEEPS_FOCUS_HOTKEYS = ("cmd+a", "cmd+c", "cmd+x", "cmd+z", "cmd+shift+z") + PASTE_HOTKEYS
+# A Go for these must be a click or a key press at the Mac, never a spoken word.
+STRICT_WORDS = ("pay", "payment", "buy", "purchase", "order", "checkout", "check out", "delete", "deletion",
+                "remove", "trash", "erase", "transfer", "donate")
+# When the gate asks because it can't tell what a step would do, a spoken yes isn't enough either.
+STRICT_REASONS = ("can't read the name", "can submit a form", "can't tell which app",
+                  "can't tell what the keyboard is on", "haven't looked at this window", "can run code")
+RETURN_KEYS = ("return", "enter")
+DELETE_KEYS = ("delete", "backspace", "forwarddelete")
+DEFAULT_BROWSER_APPS = [
+    "Safari", "Google Chrome", "Chrome", "Arc", "Firefox", "Brave Browser", "Microsoft Edge",
+    "Dia", "Orion", "Opera", "Vivaldi", "Zen", "Zen Browser", "ChatGPT Atlas", "Comet",
+    "Chromium", "Safari Technology Preview", "LibreWolf", "Waterfox", "Tor Browser", "Mullvad Browser",
+    "DuckDuckGo", "Helium", "Thorium", "SigmaOS", "Sidekick", "Floorp", "Ladybird", "qutebrowser",
+]
+# The keys `press` takes, each in one spelling. Letters and digits are typed with type_text, never pressed.
+PRESS_KEYS = ("return", "tab", "escape", "space", "delete", "forwarddelete", "up", "down", "left", "right",
+              "home", "end", "pageup", "pagedown") + tuple(f"f{n}" for n in range(1, 13))
+NAV_KEYS = ("up", "down", "left", "right", "tab", "pageup", "pagedown", "home", "end")
+_KEY_ALIASES = {
+    "enter": "return", "ret": "return", "kpenter": "return", "numpadenter": "return", "newline": "return",
+    "linefeed": "return", "carriagereturn": "return", "\u23ce": "return", "\u21a9": "return",
+    "esc": "escape", "\u238b": "escape", "spacebar": "space", "\u21e5": "tab",
+    "del": "delete", "backspace": "delete", "bksp": "delete", "\u232b": "delete",
+    "fwddelete": "forwarddelete", "forwarddel": "forwarddelete", "deleteforward": "forwarddelete",
+    "\u2326": "forwarddelete",
+    "arrowup": "up", "uparrow": "up", "\u2191": "up", "arrowdown": "down", "downarrow": "down", "\u2193": "down",
+    "arrowleft": "left", "leftarrow": "left", "\u2190": "left", "arrowright": "right", "rightarrow": "right",
+    "\u2192": "right", "pgup": "pageup", "pgdn": "pagedown", "pgdown": "pagedown",
+}
+_MOD_ALIASES = {
+    "cmd": "cmd", "command": "cmd", "\u2318": "cmd", "meta": "cmd", "super": "cmd",
+    "ctrl": "ctrl", "control": "ctrl", "ctl": "ctrl", "\u2303": "ctrl",
+    "alt": "alt", "option": "alt", "opt": "alt", "\u2325": "alt",
+    "shift": "shift", "\u21e7": "shift", "fn": "fn", "function": "fn", "globe": "fn",
+}
+# Text that a browser's address bar would run rather than open.
+_CODE_URL_RE = re.compile(r"(?:javascript|vbscript)\s*:|^\s*(?:data|file|blob|view-source)\s*:", re.I)
+# Characters and escapes that a typing tool could read as key presses.
+_CONTROL_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u2028\u2029]")
+_ESCAPE_RE = re.compile(r"\\(?:[abefv0]|x[0-9a-fA-F]|u[0-9a-fA-F])")
+# Browser hotkeys that put the cursor in the address bar, where Return only goes to a page.
+SEARCH_FOCUS_HOTKEYS = ("cmd+l", "cmd+t", "cmd+n")
+# A text field counts as a search box when its role says so, or its name is one of these.
+# "Email address" and "Shipping address" are form fields, so "address" alone is not enough.
+SEARCH_FIELD_RE = re.compile(r"\bsearch\b|address and search|address bar|\burl\b|omnibox|\bfind\b|\bfilter\b", re.I)
+SECRET_FIELD_RE = re.compile(r"secure|password|passcode|passphrase|\bpin\b|cvv|cvc|security code|card number", re.I)
+# What the owner can say while a command runs.
+SPOKEN_STOP = ("stop", "stop it", "stop that", "cancel", "cancel that", "never mind", "nevermind", "abort", "halt")
+SPOKEN_GO = ("go", "go ahead", "yes", "yes go", "yes go ahead", "do it", "confirm", "okay go", "ok go")
+_STOP_PHRASE_RE = re.compile(
+    r"(?:(?:thanks|thank you|ok|okay|alright|great|perfect|cool|that's all)\s+)*"
+    r"(?:you can |please |you may )?stop(?: now| there| it| that| listening| for now)?")
+_SHORTCUT_MODS = {"ctrl": "ctrl", "control": "ctrl", "option": "option", "opt": "option", "alt": "option",
+                  "cmd": "cmd", "command": "cmd", "shift": "shift"}
+_SHORTCUT_KEY_RE = re.compile(r"[a-z0-9]|space|f(?:[1-9]|1[0-2])")
+
+
+def canon_shortcut(text) -> str | None:
+    """A shortcut written like "Control+Option+Space", in one fixed spelling, or None when it can't be used."""
+    if not isinstance(text, str):
+        return None
+    parts = [p.strip().lower() for p in text.split("+") if p.strip()]
+    if len(parts) < 2 or not all(p in _SHORTCUT_MODS for p in parts[:-1]):
+        return None
+    if not _SHORTCUT_KEY_RE.fullmatch(parts[-1]):
+        return None
+    mods = {_SHORTCUT_MODS[p] for p in parts[:-1]}
+    order = [m for m in ("ctrl", "option", "cmd", "shift") if m in mods]
+    return "+".join(order + [parts[-1]])
+
+
+def is_stop_phrase(said: str) -> bool:
+    """Whether a whole short utterance (already lowered and stripped) means "stop", such as "thanks, you can stop"."""
+    return said in SPOKEN_STOP or bool(_STOP_PHRASE_RE.fullmatch(said))
+
+
+SPOKEN_RESUME = ("go on", "carry on", "resume", "let it go on", "allow it again")
+SPOKEN_NO = ("no", "nope", "cancel", "don't", "do not", "no don't", "skip it", "skip that")
+
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")       # what `claude --effort` takes, quickest first
+
+DEFAULTS = {
+    "source": "local",                  # "local" (oMLX or Ollama) or "claude"
+    "claude_auth": "plan",              # "plan" (the Max plan sign-in) or "api_key" (ANTHROPIC_API_KEY)
+    "claude_model": "",                 # "" lets Claude Code pick; or "sonnet", "opus" ...
+    "claude_effort": "low",             # how long Claude thinks before each step: see CLAUDE_EFFORTS
+    "local_model": None,                # {"source": "omlx"|"ollama", "id": "..."}
+    "local_runner": "loop",             # "loop" (built-in tool loop) or "claude-code"
+    "omlx_url": "http://localhost:8000",
+    "omlx_key": "",
+    "ollama_url": "http://localhost:11434",
+    "voice_path": "app",                # "app" (this app's mic, transcribed first), "handy" or "direct"
+    "wake_words": [APP_NAME],            # Handy transcripts that start with one are commands
+    "speech_model": "",                 # a model Handy has downloaded; it wins over the 3 settings below
+    "transcribe_model": "",             # a speech model on the server below, such as gemma4:e2b on Ollama
+    "transcribe_url": "",               # an OpenAI-style server for speech to text; empty means Ollama
+    "transcribe_cmd": [],               # or a command that prints the words; {wav} is the recording
+    "speak": "off",                     # read cards aloud: "off", "needs" (questions and Go) or "all"
+    "quick_commands": True,             # plain commands like "open Safari" run at once, with no model
+    "step_aside": True,                 # after a command from this app's own page, go back to the app before it
+    "notify": True,                     # a macOS notification when a question or a Go is waiting for you
+    "follow_up_minutes": 3,             # a new command soon after the last one is told what that one was
+    "audio_models": [],                 # local model ids the owner marked as taking audio
+    "send_screenshots": True,           # give the local model the screenshot as an image
+    "local_context": 16384,             # tokens of context asked of Ollama for the chosen model
+    "local_thinking": False,            # let a thinking model think before each step (slower)
+    "auto_look": True,                  # after each action, look again and hand the model the new screen
+    "voice_confirm": True,              # saying "go" or "cancel" answers a waiting confirmation
+    "auto_mode": True,
+    "stop_words": DEFAULT_STOP_WORDS,
+    "always_ask_apps": DEFAULT_ASK_APPS,
+    "blocked_apps": DEFAULT_BLOCKED_APPS,   # never looked at, never touched
+    "only_apps": [],                    # when not empty, the only apps it may look at or touch
+    "enter_sends_apps": DEFAULT_ENTER_SENDS_APPS,
+    "delete_asks_apps": DEFAULT_DELETE_ASKS_APPS,
+    "enter_runs_apps": DEFAULT_ENTER_RUNS_APPS,     # editors with a terminal inside: Return asks there
+    "browser_apps": DEFAULT_BROWSER_APPS,   # here Return can submit a form, so it asks unless a search box has focus
+    "max_actions": 40,
+    "max_minutes": 5,
+    "answer_chars": 240,
+    "allowed_origins": [],              # pages that may fetch the token, like "http://localhost:3000"; none until the owner adds one
+    "claude_bin": "claude",
+    "peekaboo_bin": "peekaboo",
+    "peekaboo_capture_engine": "",      # "" takes the quick way first, then Peekaboo's own choice; "auto" only the latter
+    "handy_bin": "handy",
+    "say_bin": "say",
+    "shortcut": "ctrl+option+space",    # opens the bubble and starts listening; the desktop app or settings.json
+    "listen_idle_minutes": 3,           # listening ends by itself after this long with no run and no speech
+}
+
+_LIST_KEYS = {"wake_words", "audio_models", "stop_words", "always_ask_apps", "blocked_apps", "only_apps",
+              "enter_sends_apps", "delete_asks_apps", "enter_runs_apps", "browser_apps", "allowed_origins",
+              "transcribe_cmd"}
+_ZERO_OK = {"follow_up_minutes"}
+# These decide which programs run and which pages may fetch the token, so they can only be
+# changed by editing settings.json on the Mac, never over HTTP.
+_FILE_ONLY = {"claude_bin", "peekaboo_bin", "peekaboo_capture_engine", "handy_bin", "say_bin", "allowed_origins", "transcribe_cmd", "shortcut"}
+_URL_KEYS = {"omlx_url", "ollama_url", "transcribe_url"}
+_CHOICES = {
+    "source": {"claude", "local"},
+    "claude_auth": {"plan", "api_key"},
+    "claude_effort": set(CLAUDE_EFFORTS),
+    "local_runner": {"loop", "claude-code"},
+    "voice_path": {"app", "handy", "direct"},
+    "peekaboo_capture_engine": {"", "auto", "cg", "classic", "modern", "sckit"},
+    "speak": {"off", "needs", "all"},
+}
+
+
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+
+def _is_local_origin(origin: str) -> bool:
+    """True for http(s)://localhost, 127.0.0.1 or ::1, on any port."""
+    try:
+        parts = urllib.parse.urlsplit(origin)
+        return parts.scheme in ("http", "https") and (parts.hostname or "") in _LOCAL_HOSTS
+    except ValueError:
+        return False
+
+
+def tool_path() -> str:
+    """PATH with the usual Homebrew and user folders added, for when a GUI app starts us.
+
+    Handy ships no command on PATH: its program sits inside the app, so that folder is added too."""
+    extra = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin"),
+             str(Path.home() / ".claude" / "local"), "/Applications/Handy.app/Contents/MacOS"]
+    parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    return os.pathsep.join(parts + [p for p in extra if p not in parts])
+
+
+def find_tool(name: str) -> str:
+    """The full path of a command line tool, or the name unchanged if it isn't found."""
+    return shutil.which(name, path=tool_path()) or name
+
+
+RUN_AS_PROGRAM = False                      # set at the end of this file, when it is started and not imported
+
+
+def home_dir() -> Path:
+    chosen = from_env("HOME")
+    p = Path(chosen) if chosen else Path.home() / IDENTITY["home_folder"]
+    if not chosen and not p.exists():
+        for old in IDENTITY["legacy_home_folders"]:
+            before = Path.home() / old
+            if before.is_dir():                 # the folder under the app's earlier name moves to the new one
+                if not RUN_AS_PROGRAM:
+                    return before               # code that imports this file, such as a test, moves nothing
+                try:
+                    before.rename(p)
+                except OSError:
+                    if not p.exists():
+                        return before           # it couldn't be moved: go on using it, so nothing is lost
+                break
+    if not p.exists():
+        p.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(p, 0o700)          # the token, the settings and the action log live here
+        except OSError:
+            pass
+    return p
+
+
+def _write_private(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+def take_app_key() -> str:
+    """The desktop app's key, read once. It is taken out, so no program the server starts is handed it."""
+    given = [os.environ.pop(name, "") for name in (APP_KEY_NAME, "TARS_VOICE_APP_KEY")]
+    key = given[0] or given[1]
+    return key if len(key) >= APP_KEY_LENGTH else ""
+
+
+def load_token() -> str:
+    path = home_dir() / "token"
+    if path.exists():
+        tok = path.read_text(encoding="utf-8").strip()
+        if tok:
+            return tok
+    tok = secrets.token_urlsafe(24)
+    _write_private(path, tok + "\n")
+    return tok
+
+
+# a Handy model id: parts such as "handy-computer/name-gguf/name-Q8_0.gguf", never starting with a dash or a dot
+_SPEECH_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*")
+
+
+def is_speech_id(text: str) -> bool:
+    return len(text) <= 200 and bool(_SPEECH_ID_RE.fullmatch(text))
+
+
+CLAUDE_MODELS = {"opus": "Opus", "sonnet": "Sonnet", "haiku": "Haiku"}     # the names the page offers
+_TIDY_ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9.]*(?:-[A-Za-z0-9.]+)+")
+_QUANT_RE = re.compile(r"\d+bit", re.I)
+
+
+def model_label(model_id: str) -> str:
+    """"gemma-4-E4B-it-MLX-4bit" as "Gemma 4 E4B (4bit)". An id that isn't written that way stays as it is."""
+    parts = model_id.split("-")
+    quants = [p for p in parts if _QUANT_RE.fullmatch(p)]
+    if not (_TIDY_ID_RE.fullmatch(model_id) and len(quants) < 2
+            and (quants or any(p.lower() == "mlx" for p in parts))):
+        return model_id
+    words = [p for p in parts if p.lower() not in ("it", "mlx") and p not in quants]
+    if not words:
+        return model_id
+    words[0] = words[0][0].upper() + words[0][1:]
+    return " ".join(words) + (f" ({quants[0]})" if quants else "")
+
+
+def answering(settings: "Settings") -> dict:
+    """Which model answers, in the words the pages and the desktop app show."""
+    if settings["source"] == "claude":
+        chosen = settings["claude_model"]
+        label = "Claude"
+        if chosen:
+            label = f"Claude {CLAUDE_MODELS[chosen]}" if chosen in CLAUDE_MODELS else f"Claude ({chosen})"
+        return {"kind": "claude", "label": label, "where": "Anthropic"}
+    chosen = settings["local_model"]
+    if not chosen:
+        return {"kind": "local", "label": "No local model picked", "where": ""}
+    where = "on this Mac"
+    if chosen["source"] == "ollama" and chosen["id"].endswith(("-cloud", ":cloud")):
+        where = "on Ollama's servers"               # Ollama passes these on; they don't run here
+    elif not _is_local_origin(settings["ollama_url" if chosen["source"] == "ollama" else "omlx_url"]):
+        where = "on another computer"
+    return {"kind": "local", "label": model_label(chosen["id"]), "where": where}
+
+
+class Settings:
+    """The owner's choices, kept in one JSON file in the app's folder."""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or (home_dir() / "settings.json")
+        self.lock = threading.Lock()
+        self.data = json.loads(json.dumps(DEFAULTS))
+        if self.path.exists():
+            try:
+                saved = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(saved, dict):
+                    if saved.get("wake_words") == [OLD_WAKE_WORD]:       # the old default: the new name works too
+                        saved["wake_words"] = [*DEFAULTS["wake_words"], OLD_WAKE_WORD]
+                    self._merge(saved)
+            except (OSError, ValueError):
+                pass
+
+    def __getitem__(self, key):
+        return self.data[key]
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def _merge(self, patch: dict, trusted: bool = True) -> list[str]:
+        problems = []
+        for key, value in patch.items():
+            if key not in DEFAULTS:
+                problems.append(f"unknown setting: {key}")
+                continue
+            if not trusted and key in _FILE_ONLY:
+                problems.append(f"{key} can only be changed in settings.json on this Mac")
+                continue
+            if key == "voice_path" and value == "tars":
+                value = "app"                   # the old name for the same thing
+            if key in _CHOICES and not (isinstance(value, str) and value in _CHOICES[key]):
+                problems.append(f"{key} must be one of {sorted(_CHOICES[key])}")
+                continue
+            if (not trusted and key in _URL_KEYS and value != ""
+                    and not _is_local_origin(value if isinstance(value, str) else "")):
+                problems.append(f"{key} must be an address on this Mac, like http://localhost:8000")
+                continue
+
+            if key == "speech_model":
+                if not isinstance(value, str) or (value.strip() and not is_speech_id(value.strip())):
+                    problems.append("speech_model must be the id of a Handy model, or empty")
+                    continue
+                value = value.strip()
+            elif key == "shortcut":
+                chord = canon_shortcut(value)
+                if not chord:
+                    problems.append("shortcut needs 1 or more of ctrl, option, cmd, shift, then 1 key: "
+                                    "a letter, a digit, space or f1 to f12 (for example ctrl+option+space)")
+                    continue
+                value = chord
+            elif key in _LIST_KEYS:
+                if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                    problems.append(f"{key} must be a list of text")
+                    continue
+                value = [v.strip() for v in value if v.strip()]
+            elif key == "local_model":
+                if value is not None:
+                    if (not isinstance(value, dict) or value.get("source") not in ("omlx", "ollama")
+                            or not isinstance(value.get("id"), str) or not value["id"].strip()):
+                        problems.append("local_model needs a source (omlx or ollama) and an id")
+                        continue
+                    value = {"source": value["source"], "id": value["id"].strip()}
+            elif isinstance(DEFAULTS[key], bool):
+                if not isinstance(value, bool):
+                    problems.append(f"{key} must be true or false")
+                    continue
+            elif isinstance(DEFAULTS[key], int):
+                if not isinstance(value, int) or isinstance(value, bool) or value < (0 if key in _ZERO_OK else 1):
+                    problems.append(f"{key} must be a whole number above 0")
+                    continue
+            elif isinstance(DEFAULTS[key], str):
+                if not isinstance(value, str):
+                    problems.append(f"{key} must be text")
+                    continue
+                value = value.strip()
+            self.data[key] = value
+        return problems
+
+    def update(self, patch: dict, trusted: bool = True) -> list[str]:
+        """Change settings. `trusted` is False for changes that arrive over HTTP."""
+        with self.lock:
+            problems = self._merge(patch, trusted)
+            _write_private(self.path, json.dumps(self.data, indent=2) + "\n")
+            return problems
+
+    def public(self) -> dict:
+        """Settings for the screen. The oMLX key itself never leaves the sidecar."""
+        out = dict(self.data)
+        out["omlx_key_set"] = bool(out.pop("omlx_key", ""))
+        out["answering"] = answering(self)
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Small HTTP client for localhost model servers
+# ---------------------------------------------------------------------------
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never proxy localhost
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, body: str):
+        super().__init__(f"HTTP {status}: {body[:300]}")
+        self.status = status
+        self.body = body
+
+
+def http_json(url: str, *, method: str = "GET", body=None, headers: dict | None = None,
+              timeout: float = 4.0, raw: bytes | None = None):
+    hdrs = {"Accept": "application/json"}
+    data = None
+    if raw is not None:
+        data = raw
+    elif body is not None:
+        data = json.dumps(body).encode("utf-8")
+        hdrs["Content-Type"] = "application/json"
+    hdrs.update(headers or {})
+    req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+    try:
+        with _OPENER.open(req, timeout=timeout) as resp:
+            text = resp.read().decode("utf-8", "replace")
+            return json.loads(text) if text.strip() else None
+    except urllib.error.HTTPError as exc:
+        raise HttpError(exc.code, exc.read().decode("utf-8", "replace")) from None
+
+
+def post_json_cancellable(run, url: str, body: dict, headers: dict | None = None, timeout: float = 600.0):
+    """POST to a local model server on a connection that Stop can close.
+
+    Closing the connection is also how oMLX and Ollama learn to stop generating.
+    """
+    parts = urllib.parse.urlsplit(url)
+    secure = parts.scheme == "https"
+    cls = http.client.HTTPSConnection if secure else http.client.HTTPConnection
+    conn = cls(parts.hostname or "127.0.0.1", parts.port or (443 if secure else 80), timeout=timeout)
+    try:
+        conn.connect()                  # so there is a socket for Stop to close, from the first moment
+        run.conn = conn
+        if run.stop_event.is_set():     # Stop came while we were connecting
+            raise Stopped()
+        hdrs = {"Content-Type": "application/json", "Accept": "application/json"}
+        hdrs.update(headers or {})
+        path = parts.path or "/"
+        if parts.query:
+            path += "?" + parts.query
+        conn.request("POST", path, body=json.dumps(body).encode("utf-8"), headers=hdrs)
+        resp = conn.getresponse()
+        text = resp.read().decode("utf-8", "replace")
+        if resp.status >= 400:
+            raise HttpError(resp.status, text)
+        return json.loads(text) if text.strip() else None
+    finally:
+        run.conn = None
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def close_connection(conn) -> None:
+    """Cut a model call short from another thread."""
+    sock = getattr(conn, "sock", None)
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Local models: one list from oMLX and Ollama
+# ---------------------------------------------------------------------------
+
+def _omlx_headers(settings: Settings) -> dict:
+    key = settings.get("omlx_key") or ""
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+_CAPS_CACHE: dict = {}
+_CAPS_LOCK = threading.Lock()
+_NOT_CHAT_TYPES = {"embedding", "embeddings", "reranker", "rerank", "tts", "stt", "asr", "speech"}
+
+
+def ollama_caps(settings: Settings, model: str, timeout: float = 3.0) -> dict:
+    """What Ollama says a model can do. When it can't be asked, assume the model can do it all."""
+    url = settings["ollama_url"].rstrip("/")
+    key = (url, model)
+    with _CAPS_LOCK:
+        hit = _CAPS_CACHE.get(key)
+        if hit and time.time() - hit[0] < 300:
+            return hit[1]
+    caps = {"known": False, "tools": True, "vision": True, "thinking": False, "context": None}
+    try:
+        data = http_json(url + "/api/show", method="POST", body={"model": model}, timeout=timeout) or {}
+    except Exception:
+        return caps
+    listed = data.get("capabilities")
+    if isinstance(listed, list):
+        caps.update(known=True, tools="tools" in listed, vision="vision" in listed,
+                    thinking="thinking" in listed)
+    info = data.get("model_info")
+    if isinstance(info, dict):
+        for name, value in info.items():
+            if str(name).endswith(".context_length") and isinstance(value, int) and value > 0:
+                caps["context"] = value
+    with _CAPS_LOCK:
+        _CAPS_CACHE[key] = (time.time(), caps)
+    return caps
+
+
+def _caps_note(caps: dict) -> str:
+    if not caps.get("known"):
+        return ""
+    missing = [word for flag, word in (("tools", "no tool calling"), ("vision", "no pictures")) if not caps[flag]]
+    return ", ".join(missing)
+
+
+def list_local_models(settings: Settings, timeout: float = 3.0) -> dict:
+    """What oMLX and Ollama are serving right now, as groups for one drop-down."""
+    groups = []
+
+    omlx = {"source": "omlx", "label": "oMLX", "running": False, "note": "", "models": []}
+    try:
+        data = http_json(settings["omlx_url"].rstrip("/") + "/v1/models",
+                         headers=_omlx_headers(settings), timeout=timeout)
+        omlx["running"] = True
+        for item in (data or {}).get("data", []) or []:
+            mid = item.get("id") if isinstance(item, dict) else None
+            kind = str(item.get("model_type") or item.get("type") or "").lower() if isinstance(item, dict) else ""
+            if mid and kind not in _NOT_CHAT_TYPES:
+                omlx["models"].append({"id": mid, "label": mid, "note": ""})
+        if not omlx["models"]:
+            omlx["note"] = "oMLX is running but lists no models"
+    except HttpError as exc:
+        omlx["running"] = True
+        omlx["note"] = ("oMLX needs its API key in Settings" if exc.status in (401, 403)
+                        else f"oMLX answered with an error ({exc.status})")
+    except Exception:
+        omlx["note"] = "oMLX isn't running"
+    groups.append(omlx)
+
+    ollama = {"source": "ollama", "label": "Ollama", "running": False, "note": "", "models": []}
+    try:
+        data = http_json(settings["ollama_url"].rstrip("/") + "/api/tags", timeout=timeout)
+        ollama["running"] = True
+        for item in ((data or {}).get("models", []) or [])[:60]:
+            if not isinstance(item, dict):
+                continue
+            mid = item.get("name") or item.get("model")
+            if not mid:
+                continue
+            size = ((item.get("details") or {}).get("parameter_size") or "").strip()
+            note = _caps_note(ollama_caps(settings, mid, timeout=min(timeout, 2.0)))
+            label = f"{mid} ({size})" if size else mid
+            ollama["models"].append({"id": mid, "label": f"{label}, {note}" if note else label, "note": note})
+        if not ollama["models"]:
+            ollama["note"] = "Ollama is running but has no models"
+    except HttpError as exc:
+        ollama["running"] = True
+        ollama["note"] = f"Ollama answered with an error ({exc.status})"
+    except Exception:
+        ollama["note"] = "Ollama isn't running"
+    groups.append(ollama)
+
+    for group in groups:
+        group["models"].sort(key=lambda m: m["id"].lower())
+    return {"groups": groups, "selected": settings.get("local_model")}
+
+
+def only_local_model(listing: dict) -> dict | None:
+    """The one model being served, when there is exactly one across both servers."""
+    found = [{"source": g["source"], "id": m["id"]} for g in listing["groups"] for m in g["models"]]
+    return found[0] if len(found) == 1 else None
+
+
+# ---------------------------------------------------------------------------
+# Policy: what runs on its own and what waits for a yes
+# ---------------------------------------------------------------------------
+
+ACT_TOOLS = {"click", "type_text", "press", "hotkey", "scroll", "open_app", "close_window", "menu_click"}
+# these work on the app in front, whatever app a model names
+FRONT_TOOLS = ("see", "click", "type_text", "press", "hotkey", "scroll", "menu_click")
+# these work on the app they name, in front or not: each one with the argument that holds the name
+NAMED_TOOLS = {"open_app": "name", "close_window": "app"}
+LOOK_TOOLS = {"see", "wait", "ask_user"}
+
+
+def _norm_app(name: str | None) -> str:
+    return re.sub(r"\.app$", "", (name or "").strip(), flags=re.I).lower()
+
+
+def same_app(a: str | None, b: str | None) -> bool:
+    """Whether two names mean the same app: equal, or one inside the other ("Chrome", "Google Chrome")."""
+    x, y = _norm_app(a), _norm_app(b)
+    if not x or not y:
+        return False
+    if x == y:
+        return True
+    short, long_ = sorted((x, y), key=len)
+    return len(short) >= 4 and short in long_
+
+
+OWN_NAME = APP_NAME                      # the page's title, and its app name in the Dock
+# this app: the desktop app and its program, the page in the Dock, the floating window, and the earlier name
+OWN_NAMES = tuple(dict.fromkeys((OWN_NAME, IDENTITY["executable"], OLD_NAME, "LurchOverlay", "lurch-overlay",
+                                 "TarsOverlay", "tars-overlay")))
+OWN_PAGE_NAMES = tuple(dict.fromkeys((OWN_NAME.lower(), OLD_NAME.lower())))    # a page may carry either name
+OWN_WINDOW_TEXT = (f"{APP_NAME}'s own window is in front, and it never works on itself. To get back to the page "
+                   "you were on, call hotkey with ctrl,shift,tab for the tab before, or cmd,` for the next window. "
+                   "For a new tab call hotkey with cmd,t. Otherwise call open_app for the app you need. "
+                   f"Only if the owner asked to close this window, call close_window with {APP_NAME}.")
+# the only steps taken there: each one leaves the page
+OWN_WINDOW_KEYS = ("cmd+t", "cmd+n", "cmd+`", "ctrl+tab", "ctrl+shift+tab", "cmd+shift+]", "cmd+shift+[")
+UNKNOWN_FRONT_TEXT = ("I can't tell which app is in front, so nothing was looked at or done. "
+                      "Say so in your final answer.")
+HOME_TEXT = ("That is the window this command was given in, and it is off limits for this command. "
+             "Call open_app for the app you need.")
+
+
+def is_own_window(front_app: str | None, seen: dict | None, home_app: str | None = None,
+                  browsers: list[str] | tuple = ()) -> bool:
+    """Whether a look shows this app's own page. A model must never press its own Go, or change its settings."""
+    if any(_norm_app(front_app) == _norm_app(name) for name in OWN_NAMES):
+        return True
+    seen = seen or {}
+    elements = seen.get("elements") or []
+    labels = {str(e.get("label") or "").strip().lower() for e in elements}
+    # 2 named regions of the page, or its text box
+    if any(f"{name} controls" in labels and f"{name} messages" in labels for name in OWN_PAGE_NAMES):
+        return True
+    fields = {f"{name} command" for name in OWN_PAGE_NAMES}
+    if any(str(e.get("label") or "").strip().lower() in fields and _INPUT_ROLE_RE.search(str(e.get("role") or ""))
+           for e in elements):
+        return True
+    # A title can be anything a document or a mail chooses, so it counts only where the page can be:
+    # in a browser, in the app the command was given in, or when the app in front can't be told.
+    if not _norm_app(front_app) or app_listed(front_app, list(browsers)) or same_app(front_app, home_app):
+        title = re.sub(r"\s+", " ", str(seen.get("window") or "")).strip().lower()
+        for own in OWN_PAGE_NAMES:
+            if title == own or (title.startswith(own)
+                                and title[len(own):].lstrip()[:1] in ("-", "\u2013", "\u2014", "|")):
+                return True
+    return False
+
+
+def app_listed(app: str | None, names: list[str]) -> str | None:
+    """The entry of a list of apps that this app falls under, or None. A looser match than
+    equality on purpose: "Keychain" must not slip past a rule about "Keychain Access"."""
+    for name in names:
+        if same_app(app, name):
+            return name
+    return None
+
+
+_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+){2,}$")
+
+
+def plain_app_name(name: str | None) -> bool:
+    """An everyday app name, not a bundle id, a path or a process id, which could dodge the lists."""
+    name = (name or "").strip()
+    return bool(name) and len(name) <= 60 and not _BUNDLE_ID_RE.match(name) and "/" not in name \
+        and not name.upper().startswith("PID") and re.fullmatch(r"[\w .&+'()-]+", name) is not None \
+        and not name.startswith("-")
+
+
+def _norm_key(key) -> str:
+    """A key name without spaces, dashes or underscores: forward_delete and Forward Delete are one key."""
+    return re.sub(r"[\s_-]+", "", str(key or "").lower())
+
+
+def _norm_hotkey(keys: str) -> str:
+    alias = {"command": "cmd", "⌘": "cmd", "control": "ctrl", "option": "alt", "opt": "alt",
+             "enter": "return", "del": "delete"}
+    parts = [alias.get(p.strip().lower(), p.strip().lower())
+             for p in re.split(r"[,+\s]+", keys or "") if p.strip()]
+    order = {"cmd": 0, "ctrl": 1, "alt": 2, "shift": 3, "fn": 4}
+    mods = sorted({p for p in parts if p in order}, key=lambda m: order[m])     # each modifier once
+    rest = [p for p in parts if p not in order]
+    return "+".join(mods + rest)
+
+
+def canon_key(key) -> str | None:
+    """The one spelling of a key `press` takes, or None for anything else."""
+    raw = str(key if key is not None else "")
+    if raw == " ":
+        return "space"
+    name = _norm_key(raw)
+    name = _KEY_ALIASES.get(name, name)
+    return name if name in PRESS_KEYS else None
+
+
+def canon_hotkey(keys) -> str | None:
+    """A key combination in one spelling, like "cmd,shift,t", or None when it isn't one this app presses.
+
+    It is one key, held with at least one of cmd, ctrl or alt. What the gate judges and what is
+    pressed are then the same thing, however the model spelled it."""
+    mods, rest = [], []
+    for part in re.split(r"[,+\s]+", str(keys or "").strip()):
+        if not part:
+            continue
+        if part.lower() in _MOD_ALIASES:
+            mods.append(_MOD_ALIASES[part.lower()])
+        else:
+            rest.append(part)
+    if len(rest) != 1 or not {"cmd", "ctrl", "alt"} & set(mods):
+        return None
+    last = canon_key(rest[0])
+    if not last:
+        if len(rest[0]) != 1 or not 33 <= ord(rest[0]) <= 126:
+            return None
+        last = rest[0].lower()
+    if "fn" in mods:
+        # fn only changes a handful of keys, and is ignored for the rest: say what is really pressed
+        last = {"delete": "forwarddelete", "up": "pageup", "down": "pagedown", "left": "home",
+                "right": "end"}.get(last, last)
+    order = {"cmd": 0, "ctrl": 1, "alt": 2, "shift": 3}
+    return ",".join(sorted(set(mods) - {"fn"}, key=lambda m: order[m]) + [last])
+
+
+def stop_word_in(text: str | None, words: list[str]) -> str | None:
+    """The first stop word found in a button or menu name, or None."""
+    if not text:
+        return None
+    for word in words:
+        w = word.strip().lower()
+        if not w:
+            continue
+        if re.search(r"(?<![A-Za-z])" + re.escape(w) + r"(?:s|ed|ing)?(?![A-Za-z])", text, flags=re.I):
+            return w
+    return None
+
+
+def closes_settings(tool: str, args: dict, front_app: str | None) -> bool:
+    """Whether a step only closes the System Settings window. That changes nothing on the Mac, so it is the
+    one step there that needs no Go."""
+    if tool == "hotkey":
+        app = front_app if canon_hotkey(args.get("keys")) == "cmd,w" else None
+    else:
+        app = args.get("app") if tool == "close_window" else None
+    return _norm_app(app) in ("system settings", "system preferences")
+
+
+def decide(tool: str, args: dict, *, settings: Settings, front_app: str | None,
+           element_label: str | None, element_role: str = "", focus: str | None = None,
+           secret_on_screen: bool | None = False, typed_before: str = "",
+           plain: bool = False) -> tuple[str, str]:
+    """Return ("allow" | "ask", reason). Look tools never reach here.
+
+    The rule of thumb: when this can't tell what a step will do, it asks.
+    `front_app` is the real app in front, read from macOS, never a name the model gave.
+    `focus` is what the keyboard is on, as far as that is known: "search", "field", "secret",
+    "other" (something that takes no typing), "tabbed" (moved by Tab, so unknown) or None.
+    `secret_on_screen` is True or False after a look, and None when the window hasn't been looked at.
+    `typed_before` is what was typed just before, in the same place, so a word can't be split in two.
+    `plain` leaves out the two blanket reasons (auto mode off, an app that always asks), to find
+    the reason underneath them: that one decides whether a spoken yes is enough.
+    """
+    if tool not in ACT_TOOLS:
+        return "allow", ""
+    if not plain and not settings["auto_mode"]:
+        return "ask", "auto mode is off"
+    if closes_settings(tool, args, front_app):
+        return "allow", ""
+    if tool == "close_window":              # judged by the app it names: the one in front has no part in it
+        hit = app_listed(args.get("app"), settings["always_ask_apps"])
+        return ("ask", f"{hit} always asks") if hit else ("allow", "")
+    if not _norm_app(front_app):
+        return "ask", "I can't tell which app is in front"
+
+    if not plain:
+        hit = app_listed(front_app, settings["always_ask_apps"])
+        if not hit and tool == "open_app":
+            hit = app_listed(args.get("name"), settings["always_ask_apps"])
+        if hit:
+            return "ask", f"{hit} always asks"
+
+    words = settings["stop_words"]
+    keys: list[str] = []
+    if tool == "click":
+        if not element_label and not _INPUT_ROLE_RE.search(element_role or ""):
+            return "ask", "I can't read the name of what this would click"
+        for text in (element_label, args.get("label")):
+            word = stop_word_in(text, words)
+            if word:
+                return "ask", f'the name has "{word}"'
+    elif tool == "menu_click":
+        word = stop_word_in(args.get("path"), words)
+        if word:
+            return "ask", f'the menu item has "{word}"'
+    elif tool == "hotkey":
+        combo = _norm_hotkey(canon_hotkey(args.get("keys")) or str(args.get("keys") or ""))
+        if combo in RISKY_HOTKEYS:
+            return "ask", f"{combo} {RISKY_HOTKEYS[combo]}"
+        keys = [_norm_key(k) for k in combo.split("+")]
+        if "cmd" in keys and "q" in keys:
+            return "ask", f"{combo} can quit the app"         # with whatever other keys are held as well
+        if "cmd" in keys and ("delete" in keys or "forwarddelete" in keys):
+            return "ask", f"{combo} can delete"
+        if combo in CTRL_EDIT_KEYS:
+            keys.append(CTRL_EDIT_KEYS[combo])
+        if combo in PASTE_HOTKEYS and focus not in ("search", "field"):
+            if secret_on_screen:
+                return "ask", "this window has a password field"
+            if secret_on_screen is None:
+                return "ask", "I haven't looked at this window yet"
+    elif tool == "press":
+        keys = [canon_key(args.get("key")) or _norm_key(args.get("key"))]
+    elif tool == "type_text":
+        text = str(args.get("text") or "")
+        if _CODE_URL_RE.search(str(typed_before or "") + text):
+            return "ask", "in a browser's address bar this can run code"
+        if focus not in ("search", "field"):
+            if secret_on_screen:
+                return "ask", "this window has a password field"
+            if secret_on_screen is None:
+                return "ask", "I haven't looked at this window yet"
+        # Peekaboo's type turns a backslash followed by n into Return, the same as a real line break
+        if args.get("press_return") or "\n" in text or "\r" in text or re.search(r"\\[nr]", text):
+            keys = ["return"]
+
+    returning = any(k in RETURN_KEYS for k in keys)
+    if returning:
+        if "cmd" in keys:
+            return "ask", "cmd+return can send"
+        if app_listed(front_app, settings["enter_sends_apps"]):
+            return "ask", "Return can send here"
+        if focus != "search" and app_listed(front_app, settings["browser_apps"]):
+            return "ask", "Return can submit a form here"
+        if app_listed(front_app, settings["enter_runs_apps"]):
+            return "ask", "Return can run a command here"
+    if (returning or "space" in keys) and focus == "tabbed":
+        return "ask", "I can't tell what the keyboard is on"
+    if any(k in DELETE_KEYS for k in keys) and tool != "type_text":
+        if app_listed(front_app, settings["delete_asks_apps"]):
+            return "ask", "Delete can remove something here"
+    return "allow", ""
+
+
+def needs_click(args: dict, element_label: str | None, reasons: str) -> bool:
+    """Whether a Go for this step must be a click or a key press at the Mac, never a spoken word."""
+    names = " ".join(str(x or "") for x in (element_label, args.get("label"), args.get("path")))
+    return bool(stop_word_in(names, list(STRICT_WORDS))) or "can delete" in reasons \
+        or "Delete can remove" in reasons or any(why in reasons for why in STRICT_REASONS)
+
+# ---------------------------------------------------------------------------
+# Screen backends
+# ---------------------------------------------------------------------------
+
+class ToolError(Exception):
+    """A screen tool failed. The text goes back to the model."""
+
+
+class Unconfirmed(ToolError):
+    """The screen tool sent a step and then couldn't confirm that it took effect. It may well have worked."""
+
+
+class MissingPermission(ToolError):
+    """macOS doesn't let this app see or use the screen. No other step can get round it, so the run ends."""
+
+    def __init__(self, text: str, detail: str = ""):
+        super().__init__(text)
+        self.detail = detail                    # Peekaboo's own words, for the action log
+
+
+class Stopped(Exception):
+    """The owner stopped the run."""
+
+
+_ID_RE = re.compile(r"^[A-Za-z0-9][\w.:#-]{0,63}$")
+_ID_KEYS = ("id", "elementId", "element_id")
+_LABEL_KEYS = ("label", "title", "description", "name", "help")
+_ROLE_KEYS = ("role_description", "roleDescription", "role", "type")
+_LIST_NAMES = ("ui_elements", "elements", "children", "nodes", "items")
+# roles that take typing: "text field", AXTextArea, "search text field" ... but not plain "text"
+_INPUT_ROLE_RE = re.compile(r"field|text ?area|text ?entry|text ?box|search|combo|edit|input|secure", re.I)
+
+
+def _frame_of(raw) -> list[float] | None:
+    """[x, y, width, height] from Peekaboo's [[x, y], [width, height]] (or a flat list or an object), or None."""
+    try:
+        if isinstance(raw, dict):
+            vals = [raw.get(k) for k in ("x", "y", "width", "height")]
+        elif isinstance(raw, (list, tuple)) and len(raw) == 2 and all(isinstance(r, (list, tuple)) and len(r) == 2 for r in raw):
+            vals = [raw[0][0], raw[0][1], raw[1][0], raw[1][1]]
+        elif isinstance(raw, (list, tuple)) and len(raw) == 4:
+            vals = list(raw)
+        else:
+            return None
+        x, y, w, h = (float(v) for v in vals)
+    except (TypeError, ValueError):
+        return None
+    return [x, y, w, h] if w > 0 and h > 0 else None
+
+
+def pointer_line(elements: list[dict], point) -> str:
+    """One line saying which listed element the mouse pointer is over, so "this one" can be acted on."""
+    if not point:
+        return ""
+    px, py = point
+    over = [e for e in elements if e.get("frame")
+            and e["frame"][0] <= px <= e["frame"][0] + e["frame"][2]
+            and e["frame"][1] <= py <= e["frame"][1] + e["frame"][3]]
+    named = [e for e in over if e.get("label") or e.get("value")] or over
+    if not named:
+        return "Mouse pointer: over no listed element."
+    e = min(named, key=lambda e: e["frame"][2] * e["frame"][3])      # the smallest one is the one under the tip
+    name = e.get("label") or ""
+    if not name and e.get("value") and not SECRET_FIELD_RE.search(e.get("role", "")):
+        name = e["value"]
+    return f"Mouse pointer: over {e['id']}  {e.get('role') or '-'}  {name or '-'} (the owner's mouse, so \"this one\" means it)."
+
+
+def elements_from_json(data) -> list[dict]:
+    """Pull {id, role, label, value} out of a `see` result without trusting its exact shape.
+
+    Only entries of an element list count, so a window id or a snapshot id is never taken for one.
+    """
+    found: dict[str, dict] = {}
+
+    def take(node: dict):
+        eid = next((node[k] for k in _ID_KEYS
+                    if isinstance(node.get(k), str) and _ID_RE.match(node[k])), None)
+        if not eid or eid in found:
+            return
+        label = next((str(node[k]).strip() for k in _LABEL_KEYS
+                      if isinstance(node.get(k), (str, int, float)) and str(node[k]).strip()), "")
+        role = next((str(node[k]).strip() for k in _ROLE_KEYS
+                     if isinstance(node.get(k), str) and node[k].strip()), "")
+        value = node.get("value")
+        value = str(value).strip() if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
+        if not label and value and not _INPUT_ROLE_RE.search(role):
+            label, value = value, ""            # static text: what it says is its name
+        found[eid] = {"id": eid, "role": role[:40], "label": " ".join(label.split())[:120],
+                      "value": " ".join(value.split())[:80]}
+        frame = _frame_of(node.get("frame") if "frame" in node else node.get("bounds"))
+        if frame:
+            found[eid]["frame"] = frame
+
+    def walk(node, in_list: bool):
+        if isinstance(node, dict):
+            if in_list:
+                take(node)
+            for key, value in node.items():
+                walk(value, key in _LIST_NAMES and isinstance(value, list))
+        elif isinstance(node, list):
+            for value in node:
+                walk(value, in_list)
+
+    walk(data, False)
+    return list(found.values())
+
+
+def find_key(data, name: str):
+    """The first text value stored under `name` anywhere in a JSON result."""
+    if isinstance(data, dict):
+        if isinstance(data.get(name), str) and data[name].strip():
+            return data[name].strip()
+        for value in data.values():
+            hit = find_key(value, name)
+            if hit:
+                return hit
+    elif isinstance(data, list):
+        for value in data:
+            hit = find_key(value, name)
+            if hit:
+                return hit
+    return None
+
+
+def screen_text(front: str | None, elements: list[dict], limit: int = 150, note: str = "", pointer=None) -> str:
+    """The element list as the model reads it: one short line per element."""
+    useful = [e for e in elements if e["label"] or e["value"] or _INPUT_ROLE_RE.search(e["role"])]
+    lines = [f"Frontmost app: {front or 'unknown'}{note}"]
+    where = pointer_line(elements, pointer)
+    if where:
+        lines.append(where)
+    if not useful:
+        lines.append("No elements were listed.")
+        return "\n".join(lines)
+    lines.append("Elements (id, kind, name):")
+    for e in useful[:limit]:
+        line = f"{e['id']}  {e['role'] or '-'}  {e['label'] or '-'}"
+        if e["value"] and e["value"] != e["label"]:
+            shown = "(hidden)" if SECRET_FIELD_RE.search(e["role"] + " " + e["label"]) else '"' + e["value"] + '"'
+            line += f" = {shown}"
+        lines.append(line)
+    if len(useful) > limit:
+        lines.append(f"... and {len(useful) - limit} more. Scroll, or name the app, to see others.")
+    return "\n".join(lines)
+
+
+def has_secret_field(elements: list[dict]) -> bool:
+    return any(field_kind(e["role"], e["label"]) == "secret" for e in elements)
+
+
+def field_kind(role: str, label: str) -> str:
+    """What clicking this element puts the keyboard on: "secret", "search", "field", or "other"
+    for something that takes no typing, such as a button."""
+    role, label = role or "", label or ""
+    is_input = bool(_INPUT_ROLE_RE.search(role))
+    if re.search(r"secure", role, re.I) or (is_input and SECRET_FIELD_RE.search(label)):
+        return "secret"
+    if not is_input:
+        return "other"
+    if re.search(r"search", role, re.I) or SEARCH_FIELD_RE.search(label):
+        return "search"
+    return "field"
+
+
+class Backend:
+    """What the screen tools need from the Mac."""
+
+    name = "base"
+
+    def see(self, app: str | None) -> dict:
+        raise NotImplementedError
+
+    def act(self, tool: str, args: dict) -> str:
+        raise NotImplementedError
+
+    def front_app(self) -> str | None:
+        return None
+
+    def pointer(self):
+        """(x, y) of the owner's mouse pointer in screen points, or None when this backend can't tell."""
+        return None
+
+    def open_apps(self) -> dict:
+        """The apps that are open: the name of each, and what `windows` knows it by."""
+        return {}
+
+    def windows(self, app) -> list[dict]:
+        """The windows of one of those apps, the front one first: {"id", "app", "title", "shown"}."""
+        return []
+
+    def forget_front(self) -> None:
+        """Drop anything remembered about which app is in front, so the next answer is fresh."""
+
+    @staticmethod
+    def should_stop() -> bool:
+        """Whether the owner has said stop. The screen tools swap this in while a step is under way."""
+        return False
+
+    def step_aside(self) -> None:
+        """Put the app the owner was in before this one back in front. Does nothing by default."""
+
+    def activate(self, name: str) -> None:
+        """Bring an app to the front. Used only for this app's own window, never at a model's asking."""
+
+    def notify(self, text: str) -> None:
+        """Tell the owner something is waiting, where the system can. Does nothing by default."""
+
+
+# Where macOS keeps each permission on this Mac (macOS 27 names, as `peekaboo permissions` prints them).
+PANE_SCREEN = "System Settings > Privacy & Security > Screen & System Audio Recording"
+PANE_CONTROL = "System Settings > Privacy & Security > Device Control and Data Access"
+_TERMINAL_NAMES = {"Apple_Terminal": "Terminal", "iTerm.app": "iTerm", "vscode": "Visual Studio Code",
+                   "WarpTerminal": "Warp", "ghostty": "Ghostty"}
+
+
+STARTED_BY_APP = False                      # set by `serve` when the desktop app started it
+
+
+def permission_holder() -> str:
+    """The program that macOS gives the permissions to: the one this app was started from.
+
+    Every Peekaboo call runs as a child of this app (`--no-remote`), so the grant belongs to whatever started it."""
+    if STARTED_BY_APP:
+        return APP_NAME
+    return _TERMINAL_NAMES.get(os.environ.get("TERM_PROGRAM", ""), f"the app you started {APP_NAME} from")
+
+
+SETUP_ITEM = "Set Up Permissions\u2026"        # the item in the desktop app's menu that walks through them
+_NO_WINDOW_RE = re.compile(r"shareable window for (.+?)\. Candidates: (.*)", re.S)
+_CANDIDATE_RE = re.compile(r"#\d+ id=\d+ '")
+
+
+def no_window_app(detail: str) -> str | None:
+    """The app Peekaboo found no window of that it could look at, or None when that isn't the complaint."""
+    match = _NO_WINDOW_RE.search(detail or "")
+    return match.group(1) if match else None
+
+
+def missing_permissions(detail: str) -> list[str]:
+    """The macOS permissions Peekaboo's complaint is about, by name. Empty when it is about something else."""
+    low = (detail or "").lower()
+    names = []
+    if "screen recording" in low or "screen_recording" in low:
+        names.append("Screen Recording")
+    if "accessibility" in low:
+        names.append("Accessibility")
+    elif "event-synthesizing" in low or "event synthesizing" in low or "event_synthesizing" in low:
+        names.append("Event Synthesizing")
+    if not names and ("permission" in low or "not authorized" in low or "not trusted" in low):
+        names = ["Screen Recording", "Accessibility"]
+    windows = _NO_WINDOW_RE.search(detail or "")
+    if windows and not names:
+        # Without Screen Recording macOS hides every window's name, so Peekaboo lists them all as untitled and
+        # finds none it may look at. Its words never say why: on 2026-12-21 all 12 looks failed this way.
+        listed = len(_CANDIDATE_RE.findall(windows.group(2)))
+        if listed and listed == windows.group(2).count("'<untitled>'"):
+            names.append("Screen Recording")
+    return names
+
+
+def permission_sentence(names: list[str]) -> str:
+    """What to do about permissions that are off, in words for the owner."""
+    what = " and ".join(names)
+    if STARTED_BY_APP:
+        cant = {("Screen Recording",): "see your screen", ("Accessibility",): "click or type",
+                ("Event Synthesizing",): "press keys"}.get(tuple(names), "see or use your screen")
+        return (f"{what} {'is' if len(names) == 1 else 'are'} off for {APP_NAME}, so it can't {cant}: "
+                f'choose "{SETUP_ITEM}" in {APP_NAME}\'s menu to turn {"it" if len(names) == 1 else "them"} on.')
+    holder = permission_holder()
+    where = " and ".join(dict.fromkeys(PANE_SCREEN if n == "Screen Recording" else PANE_CONTROL for n in names))
+    return (f"Peekaboo says {what} isn't allowed for {holder}. Open {where}, turn {holder} on, "
+            f"then quit {holder} and start {APP_NAME} again.")
+
+
+def setup_sentence(text: str) -> str | None:
+    """permission_sentence's words without the way to the menu, for a page that shows a "Set Up Permissions" button
+    instead. None for any other text."""
+    what, found, _ = text.partition(f': choose "{SETUP_ITEM}" in {APP_NAME}\'s menu')
+    return what + "." if found else None
+
+
+def permission_message(detail: str) -> str | None:
+    """Peekaboo's complaint about a missing macOS permission as a plain sentence, or None."""
+    names = missing_permissions(detail)
+    return permission_sentence(names) if names else None
+
+
+def permissions_summary(out: str) -> tuple[str, str]:
+    """("ok" or "check", one line) from `peekaboo permissions --no-remote --json`."""
+    try:
+        rows = json.loads(out)["data"]["permissions"]
+        names = {r["name"]: bool(r["isGranted"]) for r in rows}
+    except (ValueError, KeyError, TypeError):
+        return "check", "couldn't read Peekaboo's answer"
+    holder = permission_holder()
+    missing = []
+    if not names.get("Screen Recording"):
+        missing.append(f"Screen Recording for {holder} ({PANE_SCREEN})")
+    if not names.get("Accessibility"):
+        missing.append(f"Accessibility for {holder} ({PANE_CONTROL})")
+    if not names.get("Event Synthesizing"):      # Peekaboo calls it optional, but key presses and foreground typing use it
+        missing.append(f"Event Synthesizing for {holder} (asked for by `peekaboo permissions request "
+                       f"event-synthesizing --no-remote`, in {PANE_CONTROL})")
+    if not missing:
+        return "ok", f"Screen Recording, Accessibility and Event Synthesizing are on for {holder}"
+    return "check", "not on yet: " + "; ".join(missing)
+
+
+def front_name(info: str) -> str | None:
+    """The app's name in what `lsappinfo info -only name` prints: `"LSDisplayName"="Notes"` on older versions
+    of macOS, and `"Notes" ASN:0x0-0x53d83d3: (in front)` on macOS 27."""
+    match = re.search(r'"LSDisplayName"\s*=\s*"([^"]+)"', info) or re.match(r'\s*"([^"]+)"\s+ASN:', info)
+    # a name such as WhatsApp's starts with an invisible direction mark, which no list of apps has
+    return re.sub("[\u200b-\u200f\u202a-\u202e\u2066-\u2069]", "", match.group(1)) if match else None
+
+
+class PeekabooBackend(Backend):
+    """Drives the Mac through the Peekaboo command line tool.
+
+    Every Peekaboo command this file uses is in COMMANDS, so a flag that
+    differs on your version is a one-line fix, and `doctor` says which one.
+    A few flags changed between Peekaboo versions, so they are read from
+    Peekaboo's own --help before use: see FLAGS below.
+
+    By default Peekaboo clicks through the accessibility layer, without moving
+    your pointer. Looks are always of the window in front, and every action
+    lands there too, so the gate always knows which app it is judging.
+    """
+
+    name = "peekaboo"
+    settle = 0.6            # seconds to let the screen settle before the look that follows an action
+    COMMANDS = {
+        "see": ["see", "--path", "{png}", "--json"],
+        "click_id": ["click", "--on", "{on}"],
+        "snapshot": ["--snapshot", "{snapshot}"],
+        "type_text": ["type"],                    # the text itself goes last, after `--`: see TEXT_TAIL
+        "type_global": ["--foreground"],          # `type` with no snapshot has no target, so it needs this
+        "type_accept": ["--accept-dispatched"],   # without it a typed line whose effect can't be read back counts as
+                                                  # a failure, and a retry would type it twice
+        "press": ["press", "{key}", "--foreground"],
+        "press_count": ["--count", "{count}"],
+        "hotkey": ["press", "{keys}", "--foreground"],      # Peekaboo 4 has no `hotkey`: `press` takes chords like cmd+shift+t
+        "scroll": ["scroll", "--direction", "{direction}", "--foreground"],
+        "scroll_amount": ["--amount", "{amount}"],
+        "open_app": ["app", "launch", "{name}", "--foreground"],      # without it, launch only checks an app already running
+        "running": ["app", "launch", "{name}", "--json"],             # that check: it starts nothing, and names the app if it is up
+        "open_apps": ["app", "list", "--json"],                       # these 2 only look
+        "windows": ["window", "list", "--pid", "{pid}", "--json"],
+        "close_window": ["window", "close", "--window-id", "{window}", "--json"],     # behind other windows too
+        "menu_click":["menu", "click", "--app", "{app}", "--path", "{path}"],
+        "menu_click_item": ["menu", "click", "--app", "{app}", "--item", "{path}"],
+        "step_aside": ["app", "switch", "--cycle", "--foreground"],   # to the app that was in front before this one
+        "step_aside_keys": ["press", "cmd+tab", "--foreground"],      # the same, for a Peekaboo without `app switch`
+        "activate": ["app", "switch", "--to", "{name}", "--foreground"],
+        "activate_launch": ["app", "launch", "{name}", "--foreground"],
+        "local": ["--no-remote"],                 # every call runs in this app's own child process: see below
+        "capture_engine": ["--capture-engine", "{engine}"],
+    }
+    # Text for `type` is the last argument, after `--`, so text that starts with a dash is never read as a flag.
+    TEXT_TAIL = ["--", "{text}"]
+    # How a look is captured when the settings name no engine. Left to itself, Peekaboo 4.9.12 tries ScreenCaptureKit
+    # first, gives up on it after about 3 seconds, and then uses this one. Median look on 2026-12-22: 3.92 s with
+    # Peekaboo's own choice, 0.58 s with this.
+    QUICK_ENGINE = "cg"
+    # (command, flag): what `doctor` expects to find in `peekaboo <command> --help`
+    # where Peekaboo spells a key differently from this file
+    KEY_NAMES = {"forwarddelete": "forward_delete"}
+    FLAGS = [("see", "--path"), ("see", "--json"), ("see", "--capture-engine"), ("click", "--on"),
+             ("click", "--snapshot"), ("type", "--snapshot"), ("press", "--count"),
+             ("press", "--foreground"), ("type", "--foreground"), ("scroll", "--direction"),
+             ("scroll", "--amount"), ("scroll", "--foreground"), ("menu click", "--path"),
+             ("app launch", "--foreground"), ("app switch", "--cycle"), ("app switch", "--to"),
+             ("app switch", "--foreground"), ("type", "--accept-dispatched"), ("window list", "--pid"),
+             ("window close", "--window-id")] + \
+            [(c, "--no-remote") for c in ("see", "click", "type", "press", "scroll", "app launch", "app switch",
+                                          "menu click", "app list", "window list", "window close")]
+
+    def __init__(self, settings: Settings, workdir: Path):
+        self.bin = find_tool(settings["peekaboo_bin"])
+        self.workdir = workdir
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        self.capture_engine = settings["peekaboo_capture_engine"]
+        self._front = (0.0, None)
+        self._help: dict[str, str] = {}
+        self.snapshot: str | None = None
+
+    def _fill(self, command_: str, **values) -> list[str]:
+        return [part.format(**values) for part in self.COMMANDS[command_]]
+
+    def _fill_tail(self, text: str) -> list[str]:
+        return [part.format(text=text) for part in self.TEXT_TAIL]
+
+    def _takes(self, command: str, flag: str) -> bool:
+        """Whether this Peekaboo's `<command> --help` mentions a flag."""
+        if command not in self._help:
+            try:
+                proc = subprocess.run([self.bin] + command.split() + ["--help"], capture_output=True, text=True,
+                                      timeout=10)
+                self._help[command] = (proc.stdout or "") + (proc.stderr or "")
+            except (OSError, subprocess.TimeoutExpired):
+                self._help[command] = ""
+        return flag in self._help[command]
+
+    def selfcheck(self) -> list[str]:
+        """Flags this file would like to use that this Peekaboo's help doesn't mention."""
+        missing = []
+        for command, flag in self.FLAGS:
+            if not self._takes(command, flag):
+                missing.append(f"{command} {flag}" if self._help.get(command) else f"{command} (no help text)")
+        return missing
+
+    @staticmethod
+    def _run_until(done, argv: list[str], timeout: float, **kwargs) -> subprocess.CompletedProcess:
+        """Like subprocess.run, but ends the program as soon as `done` says that its work is done."""
+        deadline = time.time() + timeout
+        with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs) as proc:
+            while True:
+                try:
+                    out, err = proc.communicate(timeout=0.2)
+                    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    late = time.time() > deadline
+                    if late or done():
+                        proc.kill()
+                        proc.communicate()
+                        if late:
+                            raise
+                        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def _run(self, argv: list[str], timeout: float = 40.0, tail: list[str] | None = None, until=None) -> str:
+        # Peekaboo's own "Bridge" host would otherwise do the work, and macOS would give that host the permissions.
+        # `--no-remote` keeps the work in this call's own process, so one known program holds them.
+        argv = [self.bin] + argv + self._fill("local") + (tail or [])
+        how = {"timeout": timeout, "text": True, "encoding": "utf-8", "errors": "replace"}
+        try:
+            proc = self._run_until(until, argv, **how) if until else subprocess.run(argv, capture_output=True, **how)
+        except FileNotFoundError:
+            raise ToolError("Peekaboo isn't installed, so the screen can't be reached.") from None
+        except OSError as exc:
+            raise ToolError(f"Peekaboo couldn't be started ({exc}).") from None
+        except subprocess.TimeoutExpired:
+            raise ToolError("The screen tool took too long.") from None
+        out = proc.stdout or ""
+        failed = proc.returncode != 0
+        sent = None                             # Peekaboo's word on whether the step went out before it failed
+        detail = (proc.stderr or out).strip()[-400:]
+        if out.lstrip().startswith("{"):
+            try:
+                data = json.loads(out)
+                if isinstance(data, dict) and data.get("success") is False:
+                    failed = True
+                    error = data.get("error")
+                    detail = find_key(error, "message") or (error if isinstance(error, str) else detail)
+                    if isinstance(error, dict) and isinstance(error.get("mutation_dispatched"), bool):
+                        sent = error["mutation_dispatched"]
+            except ValueError:
+                pass
+        if failed:
+            names = missing_permissions(detail)
+            if names:
+                off = self._switched_off()          # macOS's own word on it, where Peekaboo can read it
+                names = names if off is None else [n for n in names if n in off]
+            if names:
+                raise MissingPermission(permission_sentence(names), detail)
+            app = no_window_app(detail)
+            if app:
+                raise ToolError(f"{app} has no window that can be looked at right now. Open one of its windows, "
+                                "or work in another app.")
+            low = (detail or "").lower()
+            hint = ""
+            if "shareable window" in low or "observation target was not found" in low:
+                hint = (f" If Screen Recording isn't allowed for {permission_holder()}, this is often why: "
+                        f"{PANE_SCREEN}.")
+            if sent is None:                    # no flag in the answer: go by Peekaboo's words for this case
+                sent = " was dispatched, but " in low
+            raise (Unconfirmed if sent else ToolError)(f"The screen tool failed: {detail or 'no detail'}{hint}")
+        return out
+
+    def _switched_off(self) -> list[str] | None:
+        """The permissions Peekaboo says are off for this app, or None when its answer can't be read."""
+        try:
+            proc = subprocess.run([self.bin, "permissions", "--json"] + self._fill("local"), capture_output=True,
+                                  text=True, timeout=10)
+            return [r["name"] for r in json.loads(proc.stdout)["data"]["permissions"] if not r["isGranted"]]
+        except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+            return None
+
+    def _action(self, argv: list[str], tail: list[str] | None = None):
+        """Run one action, asking for a JSON answer where this Peekaboo gives one."""
+        if self._takes(argv[0], "--json"):
+            argv = argv + ["--json"]           # so a failure comes back as words, not only an exit code
+        self._run(argv, tail=tail)
+
+    def _list(self, command_: str, key: str, **values) -> list[dict]:
+        """A list out of one of Peekaboo's answers."""
+        try:
+            return list(json.loads(self._run(self._fill(command_, **values), timeout=15))["data"][key])
+        except (ValueError, KeyError, TypeError):
+            raise ToolError("Peekaboo's answer couldn't be read, so nothing was done.") from None
+
+    def open_apps(self) -> dict:
+        # a name can hold a mark nobody sees: WhatsApp's starts with one
+        return {"".join(c for c in app["name"] if c.isprintable()).strip(): app["pid"]
+                for app in self._list("open_apps", "apps")}
+
+    def windows(self, app) -> list[dict]:
+        try:
+            rows = self._list("windows", "windows", pid=app)
+        except ToolError as exc:
+            if " not found" in str(exc):        # the app has quit, as System Settings does with its last window
+                return []
+            raise
+        # Peekaboo also lists windows that were closed or never shown. A real one is on the screen, and not a panel
+        # floating above the rest, or else accessibility calls it a standard window, hidden and minimized ones too.
+        rows = [w for w in rows if w.get("subrole") == "AXStandardWindow"
+                or (w.get("is_on_screen") and not w.get("layer"))]
+        rows.sort(key=lambda w: (not w.get("is_on_screen"), not w.get("is_frontmost"), not w.get("is_key"),
+                                 w.get("window_index") or 0))
+        return [{"id": w["window_id"], "app": app, "title": w.get("window_title") or "",
+                 "shown": bool(w.get("is_on_screen"))} for w in rows]
+
+    def _is_gone(self, window: dict) -> bool:
+        try:
+            return window["id"] not in [w["id"] for w in self.windows(window["app"])]
+        except ToolError:
+            return False
+
+    def see(self, app: str | None = None) -> dict:
+        for old in sorted(self.workdir.glob("see-*.png"))[:-12]:      # keep only the newest few screenshots
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        png = self.workdir / f"see-{int(time.time() * 1000)}.png"
+        out = self._capture(self._fill("see", png=str(png)))         # with no target, Peekaboo takes the window in front
+        elements, data = [], None
+        try:
+            data = json.loads(out)
+            elements = elements_from_json(data)
+        except ValueError:
+            pass
+        self.snapshot = find_key(data, "snapshot_id") if data is not None else None
+        if png.exists() and shutil.which("sips"):
+            subprocess.run(["sips", "-Z", "1400", str(png)], capture_output=True, timeout=20)
+        if elements and not any(e.get("frame") for e in elements):
+            self._add_frames(elements, data)
+        text = screen_text(self.front_app(), elements, pointer=self.pointer())
+        if not elements and out.strip():
+            text += "\n" + out.strip()[:3000]
+        inner = data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), dict) else data
+        inner = inner if isinstance(inner, dict) else {}
+
+        def top(*names):                       # only what the look says of itself, never a value inside an element
+            return next((inner[n].strip() for n in names if isinstance(inner.get(n), str) and inner[n].strip()), None)
+        return {"text": text, "image": str(png) if png.exists() else None, "elements": elements,
+                "labels": {e["id"]: e["label"] for e in elements}, "focus": self._focus(data, elements),
+                "window": top("window_title", "windowTitle"),
+                "app": top("application_name", "app_name", "applicationName")}
+
+    def _capture(self, argv: list[str]) -> str:
+        if self.capture_engine:
+            return self._run(argv + self._fill("capture_engine", engine=self.capture_engine))
+        if not self._takes("see", "--capture-engine"):
+            return self._run(argv)
+        try:
+            return self._run(argv + self._fill("capture_engine", engine=self.QUICK_ENGINE))
+        except MissingPermission:
+            raise
+        except ToolError:                       # now and then it can't take a window that is just changing
+            return self._run(argv)              # so let Peekaboo choose: slower, and it has a second way of its own
+
+    def _add_frames(self, elements: list[dict], data) -> None:
+        """Give each element its place on screen when the look's own answer left it out: Peekaboo writes
+        every look to a file (its ui_map, or snapshot.json in its snapshot folder), with a frame for each."""
+        paths = []
+        ui_map = find_key(data, "ui_map") if data is not None else None
+        if isinstance(ui_map, str):
+            paths.append(Path(ui_map))
+        if self.snapshot:
+            paths.append(Path.home() / ".peekaboo" / "snapshots" / str(self.snapshot) / "snapshot.json")
+        for path in paths:
+            try:
+                found = {e["id"]: e for e in elements_from_json(json.loads(path.read_text(encoding="utf-8")))
+                         if e.get("frame")}
+            except (OSError, ValueError, TypeError):
+                continue
+            for e in elements:
+                if e["id"] in found:
+                    e["frame"] = found[e["id"]]["frame"]
+            if any(e.get("frame") for e in elements):
+                return
+
+    def pointer(self):
+        """Where the owner's mouse pointer is, in the same screen points the element frames use."""
+        try:
+            import ctypes
+            import ctypes.util
+
+            class CGPoint(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+            lib = ctypes.CDLL(ctypes.util.find_library("CoreGraphics") or
+                              "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            lib.CGEventCreate.restype = ctypes.c_void_p
+            lib.CGEventCreate.argtypes = [ctypes.c_void_p]
+            lib.CGEventGetLocation.restype = CGPoint
+            lib.CGEventGetLocation.argtypes = [ctypes.c_void_p]
+            event = lib.CGEventCreate(None)
+            if not event:
+                return None
+            point = lib.CGEventGetLocation(event)
+            ctypes.CDLL(ctypes.util.find_library("CoreFoundation") or
+                        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation").CFRelease(
+                ctypes.c_void_p(event))
+            return (point.x, point.y)
+        except Exception:                      # not on a Mac, or the call failed: no pointer line, nothing else changes
+            return None
+
+    @staticmethod
+    def _focus(data, elements: list[dict]) -> str | None:
+        """What the keyboard is on, when Peekaboo's look says so: "secret", "search", "field" or "other"."""
+        focused = None
+        if isinstance(data, dict):
+            inner = data.get("data") if isinstance(data.get("data"), dict) else data
+            focused = inner.get("focused_element")
+        if isinstance(focused, str):
+            focused = next((e for e in elements if e["id"] == focused), None)
+        if not isinstance(focused, dict):
+            return None
+        known = next((e for e in elements if e["id"] == focused.get("id")), None)
+        if known:
+            return field_kind(known["role"], known["label"])
+        role = next((str(focused[k]) for k in _ROLE_KEYS if isinstance(focused.get(k), str)), "")
+        label = next((str(focused[k]) for k in _LABEL_KEYS if isinstance(focused.get(k), str)), "")
+        return field_kind(role, label) if (role or label) else None
+
+    def act(self, tool: str, args: dict) -> str:
+        fresh = [] if not self.snapshot else self._fill("snapshot", snapshot=self.snapshot)
+        if tool == "click":
+            argv = self._fill("click_id", on=str(args["on"]))
+            if fresh and self._takes("click", "--snapshot"):
+                argv += fresh
+            self._action(argv)
+        elif tool == "type_text":
+            argv = self._fill("type_text")
+            if fresh and self._takes("type", "--snapshot"):
+                argv += fresh
+            else:
+                argv += self._fill("type_global")      # no snapshot to name the target, so type into what is in front
+            if self._takes("type", "--accept-dispatched"):
+                argv += self._fill("type_accept")
+            self._action(argv, tail=self._fill_tail(str(args.get("text", ""))))
+            if args.get("press_return"):       # its own key press: `type` has no flag for it on every version
+                if self.should_stop():
+                    raise Stopped()
+                self._action(self._fill("press", key="return"))
+        elif tool == "press":
+            count = max(1, min(int(args.get("count") or 1), 20))
+            key = str(args["key"])
+            argv = self._fill("press", key=self.KEY_NAMES.get(key, key))
+            # keys that only move about may go out in one call; Return, Space and Delete go one at a time,
+            # so Stop takes hold between two of them
+            if count > 1 and key in NAV_KEYS and self._takes("press", "--count"):
+                self._action(argv + self._fill("press_count", count=count))
+            else:
+                for done in range(count):
+                    if done and self.should_stop():
+                        raise Stopped()
+                    self._action(argv)
+        elif tool == "hotkey":
+            self._action(self._fill("hotkey", keys=_norm_hotkey(canon_hotkey(args["keys"]) or str(args["keys"]))))
+        elif tool == "scroll":
+            argv = self._fill("scroll", direction=str(args.get("direction") or "down"))
+            if self._takes("scroll", "--amount") or not self._help.get("scroll"):
+                argv += self._fill("scroll_amount", amount=int(args.get("amount") or 5))
+            self._action(argv)
+        elif tool == "open_app":
+            name = str(args["name"])
+            try:
+                self._action(self._fill("open_app", name=name))
+            except Unconfirmed:
+                # Peekaboo sent the launch and then couldn't confirm it. It did that to Chrome, which was not
+                # running, on 2026-12-20, and Chrome opened all the same. Peekaboo's own advice for this case
+                # is to look before trying again, so look: an app that is up and in front was opened.
+                if not self._came_up(name):
+                    raise ToolError(f"{name} was asked to open, but it isn't in front {self.LAUNCH_WAIT:g} seconds "
+                                    "later. Call see to check before you open it again.") from None
+        elif tool == "close_window":
+            window = args["window"]
+            # Peekaboo goes on watching for 4 seconds after the window is gone, and no look can start until it
+            # stops. So this looks for itself, and ends that call once a window that was on the screen is gone.
+            until = (lambda: self._is_gone(window)) if window["shown"] else None
+            try:
+                self._run(self._fill("close_window", window=window["id"]), until=until)
+            except Unconfirmed:
+                if not self._is_gone(window):
+                    raise Unconfirmed(f"The front {args['app']} window didn't close. It may be asking whether to "
+                                      "save, so look at it before you try again.") from None
+        elif tool == "menu_click":
+            form = "menu_click" if self._takes("menu click", "--path") or not self._help.get("menu click") \
+                else "menu_click_item"
+            self._action(self._fill(form, app=str(args["app"]), path=str(args["path"])))
+        else:
+            raise ToolError(f"Unknown screen tool: {tool}")
+        self._front = (0.0, None)
+        self.snapshot = None                    # an action uses the snapshot up; the next look makes a new one
+        return "Done."
+
+    LAUNCH_WAIT = 10.0      # seconds an app gets to come to the front after a launch Peekaboo couldn't confirm
+
+    def _running(self, name: str) -> str | None:
+        """Peekaboo's own name for an app, if the app is running."""
+        try:
+            data = json.loads(self._run(self._fill("running", name=name), timeout=10))
+        except (ToolError, ValueError):
+            return None
+        return (find_key(data.get("data"), "app_name") or name) if isinstance(data, dict) else None
+
+    def _came_up(self, name: str) -> bool:
+        """Whether an app is running and in front, asked again for up to LAUNCH_WAIT seconds."""
+        deadline = time.time() + self.LAUNCH_WAIT
+        while True:
+            known = self._running(name)
+            self._front = (0.0, None)
+            front = self.front_app()
+            if known and (same_app(known, front) or same_app(name, front)):
+                return True
+            if time.time() >= deadline or self.should_stop():
+                return False
+            time.sleep(0.5)
+
+    def notify(self, text: str) -> None:
+        if not shutil.which("osascript"):
+            return
+        try:                                    # the text is handed over as an argument, never pasted into the script
+            subprocess.run(["osascript", "-e", "on run argv",
+                            "-e", f'display notification (item 1 of argv) with title "{OWN_NAME}"',
+                            "-e", "end run", "--", text[:200]], capture_output=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    def activate(self, name: str) -> None:
+        form = "activate" if self._takes("app switch", "--to") or not self._help.get("app switch") \
+            else "activate_launch"
+        self._run(self._fill(form, name=name))
+        self._front = (0.0, None)
+        time.sleep(self.settle)
+
+    def step_aside(self) -> None:
+        form = "step_aside" if self._takes("app switch", "--cycle") or not self._help.get("app switch") \
+            else "step_aside_keys"
+        try:
+            self._run(self._fill(form))
+        except ToolError:
+            pass
+        self._front = (0.0, None)
+        time.sleep(self.settle)
+
+    def forget_front(self) -> None:
+        self._front = (0.0, None)
+
+    def front_app(self) -> str | None:
+        stamp, cached = self._front
+        if time.time() - stamp < 1.0:
+            return cached
+        name = None
+        if shutil.which("lsappinfo"):           # needs no permission from the owner
+            try:
+                asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True,
+                                     timeout=4).stdout.strip()
+                if asn:
+                    info = subprocess.run(["lsappinfo", "info", "-only", "name", asn],
+                                          capture_output=True, text=True, timeout=4).stdout
+                    name = front_name(info)
+            except (OSError, subprocess.TimeoutExpired):
+                name = None
+        if not name and shutil.which("osascript"):
+            try:
+                proc = subprocess.run(
+                    ["osascript", "-e",
+                     'tell application "System Events" to get name of first application process whose frontmost is true'],
+                    capture_output=True, text=True, timeout=5)
+                name = proc.stdout.strip() if proc.returncode == 0 else None
+            except (OSError, subprocess.TimeoutExpired):
+                name = None
+        self._front = (time.time(), name or None)
+        return name or None
+
+
+class DryRunBackend(Backend):
+    """Touches nothing. A small pretend Mac for trying the cards, the switch, the gates and a model."""
+
+    name = "dry-run"
+    settle = 0.0
+    pretend = True          # its "app in front" is made up, so this app's own window is never it
+    SCREENS = {
+        "Notes": [("B1", "button", "New Note"), ("B2", "button", "Send"), ("B3", "button", "Delete"),
+                  ("T1", "text area", "Note body"), ("T2", "search text field", "Search")],
+        "Safari": [("T1", "text field", "Address and search bar"), ("B1", "button", "Reload"),
+                   ("L1", "link", "Sign in"), ("T2", "text field", "Email"),
+                   ("T3", "secure text field", "Password"), ("B2", "button", "Submit")],
+    }
+
+    def __init__(self):
+        self.calls: list[tuple[str, dict]] = []
+        self.app = "Notes"
+        self.open = {"Notes": 1, "Safari": 1, "System Settings": 1}     # the open apps, and how many windows each has
+        self.typed: dict[str, str] = {}             # what was typed, by app, so a model can check its work
+        self.fail_see = False
+        self.focus: str | None = None               # a test can say what the keyboard is on
+        self.stepped_aside = 0
+        self.behind: str | None = None
+        self.activated: list[str] = []
+        self.notified: list[str] = []
+        self.window: str | None = None              # a test can give the window in front a title
+        self.mouse = None                           # a test can put the pointer at (x, y)
+        self.frames: dict[str, list] = {}           # and give elements a place on screen: id -> [x, y, w, h]
+
+    def elements(self) -> list[dict]:
+        rows = self.SCREENS.get(self.app) or [("B1", "button", "Close"), ("T1", "text area", "Content")]
+        out = [{"id": i, "role": r, "label": n, "value": ""} for i, r, n in rows]
+        for e in out:
+            if e["id"] in self.frames:
+                e["frame"] = list(self.frames[e["id"]])
+        typed = self.typed.get(self.app)
+        if typed:
+            target = next((e for e in out if "text area" in e["role"]), out[0])
+            target["value"] = typed[-80:]
+        return out
+
+    def see(self, app: str | None = None) -> dict:
+        if self.fail_see:
+            raise ToolError("The screen tool failed: no window")
+        elements = self.elements()
+        text = screen_text(self.app, elements, note=" (dry run, nothing on screen is real)", pointer=self.mouse)
+        return {"text": text, "image": None, "elements": elements,
+                "labels": {e["id"]: e["label"] for e in elements}, "focus": self.focus, "window": self.window}
+
+    def pointer(self):
+        return self.mouse
+
+    def step_aside(self) -> None:
+        self.stepped_aside += 1
+        if self.behind:                             # a test can say which app is behind this app's window
+            self.app, self.behind = self.behind, self.app
+
+    def notify(self, text: str) -> None:
+        self.notified.append(text)
+
+    def activate(self, name: str) -> None:
+        self.activated.append(name)
+        if not same_app(self.app, name):
+            self.app, self.behind = name, self.app
+
+    def act(self, tool: str, args: dict) -> str:
+        self.calls.append((tool, dict(args)))
+        if tool == "open_app":
+            self.app = str(args.get("name") or self.app)
+            self.open[self.app] = self.open.get(self.app) or 1
+        elif tool == "close_window":
+            self.open[args["app"]] -= 1
+            if not self.open.get(self.app):         # the front app's last window is gone, so the next app shows
+                self.app = next((name for name, count in self.open.items() if count), self.app)
+        elif tool == "type_text":
+            self.typed[self.app] = self.typed.get(self.app, "") + str(args.get("text") or "")
+        return "Done (dry run, nothing was really pressed)."
+
+    def open_apps(self) -> dict:
+        self.open.setdefault(self.app, 1)
+        return {name: name for name in self.open}
+
+    def windows(self, app) -> list[dict]:
+        return [{"id": f"{app} {n}", "app": app, "title": app, "shown": True}
+                for n in range(self.open.get(app, 0), 0, -1)]
+
+    def front_app(self) -> str | None:
+        return self.app
+
+
+# ---------------------------------------------------------------------------
+# Screen tools: one definition for every model source
+# ---------------------------------------------------------------------------
+
+def _tool(name: str, description: str, props: dict, required: list[str]) -> dict:
+    return {"name": name, "description": description,
+            "schema": {"type": "object", "properties": props, "required": required,
+                       "additionalProperties": False}}
+
+
+TOOLS = [
+    _tool("see", "Look at the screen. Returns the elements of the window in front, one per line as "
+          "id, kind, name. Call it first. After each action you are shown the new screen anyway.",
+          {}, []),
+    _tool("click", "Click one element of the window in front. Give its id from the latest screen "
+          "list in `on`, and its name from that list in `label`.",
+          {"on": {"type": "string", "description": "Element id from the latest screen list."},
+           "label": {"type": "string", "description": "The element's name, as the list shows it."}},
+          ["on", "label"]),
+    _tool("type_text", "Type text into the field the keyboard is on, one field at a time. "
+          "Never a password, card number or code.",
+          {"text": {"type": "string"}, "press_return": {"type": "boolean"}}, ["text"]),
+    _tool("press", "Press one key, such as tab, escape, return, space, up or down.",
+          {"key": {"type": "string"}, "count": {"type": "integer"}}, ["key"]),
+    _tool("hotkey", "Press a key combination, written like cmd,shift,t.",
+          {"keys": {"type": "string"}}, ["keys"]),
+    _tool("scroll", "Scroll the frontmost window.",
+          {"direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+           "amount": {"type": "integer"}}, ["direction"]),
+    _tool("open_app", "Open an app, or bring it to the front, by its everyday name. Every other "
+          "tool works on the app in front, so call this first to work in another app.",
+          {"name": {"type": "string"}}, ["name"]),
+    _tool("close_window", "Close the front window of an app, by the app's everyday name. It reaches a window "
+          "behind others too, so don't open the app first. To close only a browser tab, call hotkey with cmd,w.",
+          {"app": {"type": "string"}}, ["app"]),
+    _tool("menu_click", "Choose a menu bar item of the app in front, with a path like File > Save.",
+          {"app": {"type": "string", "description": "The app in front."}, "path": {"type": "string"}},
+          ["app", "path"]),
+    _tool("wait", "Wait up to 10 seconds for the screen to settle.",
+          {"seconds": {"type": "number"}}, ["seconds"]),
+    _tool("ask_user", "Ask the owner one short question when you can't go on without the answer.",
+          {"question": {"type": "string"}}, ["question"]),
+]
+TOOL_NAMES = {t["name"] for t in TOOLS}
+
+SYSTEM_PROMPT = """You control this Mac for its owner through the screen tools. The owner spoke the request, so be brief.
+
+How to work:
+- Call see first. Then act on element ids from the latest screen list. After each action you are shown the new screen, and old ids stop working.
+- Everything but close_window works on the app in front. To work in another app, call open_app first. To close an app's window, call close_window and don't open the app.
+- Take one step at a time. Use open_app and menu_click where they do the job, before hunting with clicks.
+- When you click, give the element's id and its name exactly as the list shows it.
+- To press a button, click it by its id. Do not press Return to submit a form.
+- Never type a password, a card number or a sign-in code. If one is needed, call ask_user so the owner types it, then go on.
+- Some steps are held for the owner's yes: sending, submitting, booking, paying, deleting and system settings. If a step is refused, do not try it another way.
+- If the same step fails twice, try a different way or say what is in the way. Do not repeat it.
+- If you cannot go on without an answer, call ask_user with one short question.
+- Do not narrate your steps. When you finish, reply with at most 2 short sentences that say what you did or give the answer. Plain text only, no lists and no markdown."""
+
+ASK_PROMPT = ("You answer the owner's spoken question. Reply with at most 2 short sentences "
+              "unless they ask for more. Plain text only.")
+
+
+def tool_manual() -> str:
+    """The tools written into the prompt, for a model whose server takes no tool list."""
+    lines = ["", "You have these tools:"]
+    for t in TOOLS:
+        props = t["schema"]["properties"]
+        need = set(t["schema"]["required"])
+        args = ", ".join(f"{k}{'' if k in need else '?'}: {v.get('type', 'string')}" for k, v in props.items())
+        lines.append(f"- {t['name']}({args}): {t['description']}")
+    lines += ["",
+              "To use a tool, reply with exactly one line and nothing else:",
+              '<tool_call>{"name": "click", "arguments": {"on": "B3", "label": "New Note"}}</tool_call>',
+              "You then get the result. When the job is done, reply with your short final answer and no tool call."]
+    return "\n".join(lines)
+
+
+def describe(tool: str, args: dict, front_app: str | None, element_label: str | None) -> str:
+    """A short line for the screen that says what is about to happen."""
+    where = f" in {front_app}" if front_app else ""
+    if tool == "see":
+        return "Looking at the screen"
+    if tool == "click":
+        name = (element_label or "").strip()
+        return f'Clicking "{name[:60]}"{where}' if name else f"Clicking{where}"
+    if tool == "type_text":
+        return f"Typing{where}" + (" and pressing Return" if args.get("press_return") else "")
+    if tool == "press":
+        return f"Pressing {str(args.get('key', '')).capitalize()}{where}"
+    if tool == "hotkey":
+        return f"Pressing {_norm_hotkey(args.get('keys', ''))}{where}"
+    if tool == "scroll":
+        return f"Scrolling {args.get('direction') or 'down'}{where}"
+    if tool == "open_app":
+        return f"Opening {args.get('name', 'an app')}"
+    if tool == "close_window":
+        return f"Closing the {args.get('app', 'front')} window"
+    if tool == "menu_click":
+        return f"Choosing {args.get('path', '')} in {args.get('app', '')}".strip()
+    if tool == "wait":
+        return "Waiting for the screen"
+    return tool
+
+
+def confirm_question(tool: str, args: dict, front_app: str | None, element_label: str | None,
+                     reason: str, element_role: str = "", hide_text: bool = False, limit: int = 60) -> str:
+    """The words on a confirmation card. `hide_text` keeps what would be typed off the card:
+    for the owner's own "type ..." command, which they needn't be shown and others needn't see."""
+    where = f" in {front_app}" if front_app else ""
+    tail = ""
+    if "can send" in reason:
+        tail = " That can send it."
+    elif "Delete can remove" in reason or "can delete" in reason:
+        tail = " That can delete something."
+    elif "can't tell which app" in reason:
+        tail = " I can't tell which app is in front."
+    elif "submit a form" in reason:
+        tail = " That can submit the form."
+    elif "password field" in reason:
+        tail = " This window has a password field."
+    elif "haven't looked" in reason:
+        tail = " I haven't looked at this window, so I can't rule out a password field."
+    elif "keyboard is on" in reason:
+        tail = " I can't tell what the keyboard is on."
+    elif "can quit" in reason:
+        tail = " That quits the app."
+    elif "can log you out" in reason:
+        tail = " That can log you out."
+    elif "can lock" in reason:
+        tail = " That locks the screen."
+    elif "force an app to quit" in reason:
+        tail = " That can force an app to quit."
+    elif "opens a launcher" in reason:
+        tail = " That opens a launcher, where typing can open anything."
+    elif "can run code" in reason:
+        tail = " In a browser's address bar, that can run code."
+    elif "can run a command" in reason:
+        tail = " That can run a command."
+    if tool == "click":
+        if not element_label:
+            said = (args.get("label") or "").strip()[:60]
+            named = f', which the model calls "{said}"' if said else ""
+            return f"Click an unnamed {element_role or 'element'}{where}{named}? I can't read its name."
+        return f'Click "{element_label.strip()[:60]}"{where}?{tail}'
+    if tool == "type_text":
+        text = str(args.get("text") or "")
+        shown = " ".join(text.split())
+        shown = f'"{shown[:limit]}{" ..." if len(shown) > limit else ""}"'
+        if "password field" in reason or hide_text:
+            shown = f"{len(text)} characters"      # it may be a password: don't put it on the screen
+        if args.get("press_return") or "\n" in text or re.search(r"\\[nr]", text):
+            return f"Type {shown} and press Return{where}?{tail}"
+        return f"Type {shown}{where}?{tail}"
+    if tool == "press":
+        key = str(args.get("key", "")).capitalize()
+        count = int(args.get("count") or 1)
+        times = f" {count} times" if count > 1 else ""
+        return f"Press {key}{times}{where}?{tail}"
+    if tool == "hotkey":
+        return f"Press {_norm_hotkey(args.get('keys', ''))}{where}?{tail}"
+    if tool == "scroll":
+        return f"Scroll {args.get('direction') or 'down'}{where}?{tail}"
+    if tool == "open_app":
+        return f"Open {args.get('name', 'this app')}?{tail}"
+    if tool == "close_window":
+        tail = " That can end what is running in it." if "always asks" in reason else ""
+        return f"Close the front {args.get('app', 'app')} window?{tail}"
+    if tool == "menu_click":
+        return f"Choose {args.get('path', '')} in {args.get('app', '')}?{tail}"
+    return f"Do this step{where}?{tail}"
+
+
+# ---------------------------------------------------------------------------
+# Hub: the run, the status line and the cards
+# ---------------------------------------------------------------------------
+
+class Card:
+    def __init__(self, kind: str, text: str, run_id: str | None, more: str | None = None,
+                 strict: bool = False):
+        self.id = uuid.uuid4().hex[:10]
+        self.kind = kind            # "answer", "question", "confirm" or "error"
+        self.text = text
+        self.more = more            # the full text when `text` was cut
+        self.strict = strict        # a Go for this one must be a click, never a spoken word
+        self.run_id = run_id
+        self.ts = time.time()
+        self.open = True
+        self.reply = None           # "go" / "cancel" for confirm; text for question
+
+    def public(self) -> dict:
+        buttons = []
+        if self.kind == "confirm" and self.reply is None:
+            buttons = [{"id": "go", "label": "Go"}, {"id": "cancel", "label": "Cancel"}]
+        return {"id": self.id, "kind": self.kind, "text": self.text, "more": self.more,
+                "run_id": self.run_id, "ts": self.ts, "buttons": buttons, "strict": self.strict,
+                "setup": setup_sentence(self.text) if self.kind == "error" else None,
+                "waiting": self.kind in ("confirm", "question") and self.reply is None}
+
+
+# It asks for 4 words where the pill takes 5. Asked for "at most 5", Claude wrote 6 for a command with
+# several steps 4 times in 4 on 2026-12-20, and clean_title throws a 6-word title away. Asked for "2 to 4",
+# all 12 replies fit, the longest at 5 words.
+TITLE_PROMPT = ("You name a task for a small label. The owner's command is the next message. Reply with a title "
+                "of 2 to 4 words that starts with a verb and names the thing, like: Find a contour pillow. "
+                "For a command with several steps, name only its goal, like: Order more printer paper. "
+                "Plain words only: no quotes, no full stop, nothing else.")
+
+_NOT_A_VERB = {"a", "an", "the", "i", "you", "we", "it", "this", "that", "these", "those", "my", "your", "sure",
+               "okay", "ok", "sorry", "title", "here", "there", "to", "and", "or", "of", "for", "in", "on", "with",
+               "working", "thinking", "user", "owner", "task", "command"}
+
+
+def clean_title(text: str | None, secret: str = "") -> str:
+    """The title a model wrote, as the pill may show it, or "" when it isn't usable.
+
+    A usable title is 1 line of 2 to 5 plain words that starts with a verb. `secret` is text the owner typed,
+    which a title must never repeat.
+    """
+    line = strip_thinking(text)
+    line = next((ln.strip() for ln in line.splitlines() if ln.strip()), "")
+    line = re.sub(r"^(?:title|task)\s*:\s*", "", line, flags=re.I).strip(" \t\"'`*#.")
+    words = line.split()
+    if not 2 <= len(words) <= 5 or not all(re.fullmatch(r"[A-Za-z0-9$%&'+\-./]+", w) for w in words):
+        return ""
+    if not words[0][:1].isalpha() or words[0].lower() in _NOT_A_VERB:
+        return ""
+    if secret and (secret.lower() in line.lower() or any(len(w) > 3 and w.lower() in secret.lower().split()
+                                                         for w in words)):
+        return ""
+    return line[:1].upper() + line[1:]
+
+
+def typed_text(text: str) -> str:
+    """What a plain "type ..." command types, or "" when the command isn't one."""
+    typed = re.match(r"(?i)^(type|write)(?: in| out)? (.+)$", _tidy_command(text))
+    return typed.group(2) if typed else ""
+
+
+class Run:
+    def __init__(self, text: str, via: str, source_label: str, settings: Settings):
+        self.id = uuid.uuid4().hex[:10]
+        self.pipe = ""                               # the id a program started ahead of the run calls its tools with
+        self.text = text
+        self.via = via
+        self.source_label = source_label
+        self.started = time.time()
+        self.state = "running"      # running, done, stopped, error
+        self.finished = False
+        self.failure: str | None = None
+        self.actions = 0
+        self.looks = 0
+        self.cap_actions = settings["max_actions"]
+        self.cap_looks = settings["max_actions"] * 3
+        self.cap_deadline = self.started + settings["max_minutes"] * 60
+        self.stop_event = threading.Event()
+        self.proc: subprocess.Popen | None = None
+        self.conn = None                             # the open call to a local model, so Stop can cut it
+        self.labels: dict[str, str] = {}             # id -> name, from the latest look only
+        self.roles: dict[str, str] = {}
+        self.secret_on_screen: bool | None = None    # None until a look has said yes or no
+        self.focus: str | None = None                # "search", "field", "secret", "other", "tabbed" or None
+        self.question: Card | None = None
+        self.audio: bytes | None = None
+        self.last_call: str | None = None
+        self.repeats = 0
+        self.error_streak = 0
+        self.seen_app: str | None = None             # the app in front at the latest look
+        self.fresh = False                           # a look has been taken since the last action
+        self.own_window = False                      # the latest look showed this app's own page
+        self.tool_lock = threading.Lock()            # one step at a time
+        self.typed_run = ""                          # what was typed in a row, so a word can't be split in two
+        self.approved: tuple | None = None           # a Go that still counts once, if its step must be re-sent
+        self.seen_window: str | None = None          # the title of the window at the latest look, when known
+        self.quick = False                           # a direct or saved command: no look after each step
+        self.steps: list[dict] = []                  # what was done, so it can be saved and done again
+        self.last_tool = time.time()
+        self.in_tool = 0
+        self.from_here = False
+        self.home_app: str | None = None             # this app's own window, when the command was given there
+        self.away = False
+        # what the run cost, for comparing models and voice paths afterwards
+        self.turns = 0
+        self.asks = 0
+        self.tool_errors = 0
+        self.text_calls = 0
+        self.model_seconds = 0.0
+        self.waited = 0.0
+        # where the time went: seconds from the words arriving to each stage, and how long each tool call took
+        self.speech_seconds: float | None = None     # turning the recording into words, before the run began
+        self.stages: dict[str, float] = {}
+        self.tool_times: list[list] = []
+        self.record: dict = {}
+        self.notes: list[str] = []                   # sentences spoken while it works, not yet handed to the model
+        self.notes_lock = threading.Lock()
+        self.joined = 0                              # sentences that reached the model
+        self.heard = 0                               # sentences spoken to it while it worked
+        self.model_title = ""                        # the task's name, once the model has written one
+
+    def mark(self, stage: str):
+        """Note when a stage was first reached: "process" (the model's program started, or a local model was
+        asked), "ready" (that program is up, with its tools) or "first_output" (the model's first whole step)."""
+        self.stages.setdefault(stage, round(time.time() - self.started, 2))
+
+    def add_note(self, text: str) -> int:
+        with self.notes_lock:
+            self.notes.append(text)
+            self.heard += 1
+            return self.heard
+
+    def take_notes(self) -> list[str]:
+        with self.notes_lock:
+            taken, self.notes = self.notes, []
+            self.joined += len(taken)
+            return taken
+
+    def title(self) -> str:
+        """The name the model gave the task, or "" while the pill reads "Working"."""
+        return self.model_title
+
+    def public(self) -> dict:
+        return {"id": self.id, "text": shown_command(self.text), "via": self.via, "source": self.source_label,
+                "started": self.started, "state": self.state, "actions": self.actions,
+                "title": self.title(), "joined": self.joined, "heard": self.heard}
+
+
+class Hub:
+    """Everything the screen shows, guarded by one lock."""
+
+    ANSWER_WAIT = 600.0                              # how many seconds a card waits for the owner
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.cond = threading.Condition()
+        self.seq = 1
+        self.status = ""
+        self.cards: list[Card] = []
+        self.run: Run | None = None
+        self.log_path = home_dir() / "actions.log"
+        self.on_card = None                          # called with each new card, for reading it aloud
+        self.backend_name = ""
+        self.listening = False                       # the bubble's microphone is open, between the shortcut and a stop
+        self.listen_since = 0.0                      # when it opened, or when something last happened while it was open
+
+    # -- state for the screen
+    def _bump(self):
+        self.seq += 1
+        self.cond.notify_all()
+
+    def set_listening(self, on: bool) -> bool:
+        with self.cond:
+            changed = self.listening != on
+            self.listening = on
+            self.listen_since = time.time()
+            if changed:
+                self._bump()
+            return changed
+
+    def heard_something(self):
+        """Speech or a run just happened: the quiet timer for listening starts again."""
+        self.listen_since = time.time()
+
+    def _listen_expired(self) -> bool:
+        minutes = self.settings["listen_idle_minutes"]
+        running = bool(self.run and self.run.state == "running")
+        return bool(self.listening and not running and not any(c.open and c.reply is None and c.kind in ("confirm", "question")
+                                                               for c in self.cards)
+                    and time.time() - self.listen_since > minutes * 60)
+
+    def state(self) -> dict:
+        with self.cond:
+            if self._listen_expired():
+                self.listening = False               # nobody spoke for a while: the microphone is closed again
+                self.seq += 1
+                self.cond.notify_all()
+            running = bool(self.run and self.run.state == "running")
+            return {"seq": self.seq, "version": VERSION, "running": running, "backend": self.backend_name,
+                    "listening": self.listening, "shortcut": self.settings["shortcut"], "app": APP_NAME,
+                    "answering": answering(self.settings),
+                    "run": self.run.public() if self.run else None,
+                    "status": self.status if running else "",
+                    "cards": [c.public() for c in self.cards if c.open],
+                    "settings": self.settings.public()}
+
+    def wait_state(self, since: int, wait: float) -> dict:
+        with self.cond:
+            if since > self.seq:               # the page is ahead of us: the sidecar was restarted
+                since = 0
+            if self.seq <= since and wait > 0:
+                limit = 5.0 if self.listening else 55.0      # while listening, the quiet timer is checked often
+                self.cond.wait_for(lambda: self.seq > since, timeout=min(wait, limit))
+        return self.state()
+
+    def touch(self):
+        with self.cond:
+            self._bump()
+
+    # -- status line and cards
+    def set_status(self, text: str):
+        with self.cond:
+            if self.status != text:
+                self.status = text
+                self._bump()
+
+    def add_card(self, kind: str, text: str, run_id: str | None = None, strict: bool = False,
+                 more: str | None = None) -> Card:
+        text = (text or "").strip() or "(no text)"
+        more = (more or "").strip() or None
+        limit = self.settings["answer_chars"]
+        if kind == "answer" and len(text) > limit:
+            cut = text[:limit].rsplit(" ", 1)[0].rstrip(",;:") or text[:limit]
+            more, text = text, cut + " ..."
+        card = Card(kind, text, run_id, more, strict)
+        with self.cond:
+            if kind in ("answer", "error"):          # the same message again takes the place of the one still showing
+                for old in self.cards:
+                    if (old.kind, old.text, old.more) == (card.kind, card.text, card.more):
+                        old.open = False
+            self.cards.append(card)
+            for old in [c for c in self.cards if not c.open][:-50]:
+                self.cards.remove(old)
+            self._bump()
+        if self.on_card:
+            try:
+                self.on_card(card)
+            except Exception:
+                pass
+        return card
+
+    def find_card(self, card_id: str) -> Card | None:
+        return next((c for c in self.cards if c.id == card_id), None)
+
+    def dismiss(self, card_id: str) -> bool:
+        with self.cond:
+            card = self.find_card(card_id)
+            if not card:
+                return False
+            card.open = False
+            if card.kind in ("confirm", "question") and card.reply is None:
+                card.reply = "cancel" if card.kind == "confirm" else ""
+            self._bump()
+            return True
+
+    def answer(self, card_id: str, reply: str) -> bool:
+        with self.cond:
+            card = self.find_card(card_id)
+            if not card or card.reply is not None or card.kind not in ("confirm", "question"):
+                return False
+            if card.kind == "confirm" and reply not in ("go", "cancel"):
+                return False
+            card.reply = reply
+            card.open = False
+            self._bump()
+            return True
+
+    def _wait_reply(self, run: Run, card: Card) -> str | None:
+        """What the owner answered, or None when nobody did in ANSWER_WAIT seconds."""
+        deadline = time.time() + self.ANSWER_WAIT
+        with self.cond:
+            while card.reply is None and not run.stop_event.is_set():
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                self.cond.wait(timeout=min(left, 1.0))
+            waited_reply = card.reply
+            card.open = False
+            if card.reply is None:
+                card.reply = "cancel" if card.kind == "confirm" else ""
+            self._bump()
+        if run.stop_event.is_set():
+            raise Stopped()
+        return waited_reply
+
+    def waiting_confirm(self, run: Run) -> Card | None:
+        return next((c for c in reversed(self.cards)
+                     if c.run_id == run.id and c.kind == "confirm" and c.reply is None and c.open), None)
+
+    def close_waiting(self, run: Run):
+        """Close this run's unanswered cards. Call with the lock held."""
+        for card in self.cards:
+            if card.run_id == run.id and card.kind in ("confirm", "question") and card.reply is None:
+                card.open = False
+                card.reply = "cancel" if card.kind == "confirm" else ""
+
+    def ask_confirm(self, run: Run, question: str, strict: bool = False, more: str | None = None) -> bool | None:
+        """True for a Go, False for a No, None when nobody answered in time."""
+        began = time.time()
+        run.asks += 1
+        card = self.add_card("confirm", question, run.id, strict=strict, more=more)
+        self.set_status("Waiting for your Go")
+        try:
+            reply = self._wait_reply(run, card)
+        finally:
+            run.cap_deadline += time.time() - began  # waiting on the owner doesn't use up the time cap
+            run.waited += time.time() - began
+        return None if reply is None else reply == "go"
+
+    def ask_question(self, run: Run, question: str) -> str | None:
+        """The answer, "" when the owner closed the question, None when nobody answered in time."""
+        began = time.time()
+        card = self.add_card("question", question, run.id)
+        with self.cond:
+            run.question = card
+        self.set_status("Waiting for your answer")
+        try:
+            reply = self._wait_reply(run, card)
+        finally:
+            with self.cond:
+                run.question = None
+            run.cap_deadline += time.time() - began
+            run.waited += time.time() - began
+        return reply
+
+    # -- action log
+    def log(self, run: Run, tool: str, target: str, outcome: str):
+        line = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "run": run.id, "tool": tool,
+                "target": target, "outcome": outcome}
+        try:
+            with open(self.log_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(line) + "\n")
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Screen tools with the gate in front
+# ---------------------------------------------------------------------------
+
+class GiveUp(Exception):
+    """The model is going in circles. The text is shown on an error card."""
+
+
+def names_match(said: str | None, actual: str | None) -> bool:
+    """Whether the name the model gave for an element fits the element's real name."""
+    want = re.findall(r"[a-z0-9]+", (said or "").lower())
+    have = re.findall(r"[a-z0-9]+", (actual or "").lower())
+    if not want or not have:
+        return True                         # nothing to compare: the gate still reads the real name
+    a, b = " ".join(want), " ".join(have)
+    if a in b or b in a:
+        return True
+    return any(len(word) >= 3 and word in have for word in want)
+
+
+# how many times in a row the very same call may come before a nudge, and before the run is ended
+_REPEAT_LIMITS = {"see": (3, 6), "wait": (4, 8), "scroll": (12, 16), "press": (12, 16), "close_window": (12, 16)}
+_REPEAT_DEFAULT = (5, 8)
+_ERROR_STREAK_LIMIT = 8
+
+
+def joined_note(notes: list[str]) -> str:
+    """The owner's new sentences, as the model reads them in the middle of a task."""
+    said = " ".join('"' + n.strip() + '"' for n in notes)
+    return ("The owner spoke again while you were working: " + said + " This changes the task. Take it "
+            "into account, keep what is still right, and go on from the current screen.")
+
+
+class ScreenTools:
+    def __init__(self, hub: Hub, backend: Backend):
+        self.hub = hub
+        self.backend = backend
+        self.settings = hub.settings
+        # the engine sets these, to bring its window forward for a card and the work back afterwards
+        self.show = lambda run: None
+        self.unshow = lambda run, app=None: None
+
+    @staticmethod
+    def _safely(fn, *args):
+        try:
+            fn(*args)
+        except Exception:                       # moving a window about is a courtesy: it must never break a step
+            pass
+
+    def _ask(self, run: Run, question: str, strict: bool = False, back_to: str | None = None,
+             notice: str | None = None, more: str | None = None) -> bool | None:
+        """A confirmation the owner can see: this app's window comes forward for it, then the work comes back."""
+        self._safely(self.show, run)
+        self._notify(notice or question)
+        try:
+            return self.hub.ask_confirm(run, question, strict=strict, more=more)
+        finally:
+            run.fresh = False                   # the owner may have changed what is in front while it waited
+            if not run.stop_event.is_set():
+                self._safely(self.unshow, run, back_to)
+
+    def _nobody_answered(self, run: Run, question: str) -> dict:
+        """A card ran out of time. This app's own task ends there: a model that hears "no" can try another way,
+        which puts up the next card for an owner who isn't there. An outside agent is told, and keeps its turn."""
+        waited = f"Nobody answered for {self.hub.ANSWER_WAIT / 60:g} minutes, so"
+        if run.via == "mcp":
+            return {"text": f"{waited} this wasn't done. Do not try it another way. Finish, and say what is left.",
+                    "image": None, "is_error": False}
+        raise GiveUp(f"{waited} I stopped. I was asking: {question}")
+
+    def _notify(self, text: str):
+        if self.settings["notify"]:
+            try:
+                self.backend.notify(text)
+            except Exception:                   # a notification is a courtesy: it must never break a step
+                pass
+
+    def execute(self, run: Run, name: str, args: dict | None) -> dict:
+        """Run one tool call. Returns {"text", "image", "is_error"} and, for a result that
+        holds a screen list, "screen". Raises Stopped, or GiveUp when the model goes in circles."""
+        if run.stop_event.is_set() or run.state != "running":
+            raise Stopped()
+        if not run.tool_lock.acquire(blocking=False):
+            # a second step sent while one is still under way, perhaps while a Go is waiting: it is not run
+            return {"text": "One step at a time. The last step hasn't finished, so this one wasn't done. "
+                            "Wait for its result.", "image": None, "is_error": True}
+        began, waited = time.time(), run.waited
+        try:
+            result = self._execute(run, name, args)
+        finally:
+            took = time.time() - began - (run.waited - waited)       # without the time a question waited on the owner
+            run.tool_times.append([str(name)[:40], round(max(0.0, took), 2)])
+            run.tool_lock.release()
+        if result["is_error"]:
+            run.tool_errors += 1
+            run.error_streak += 1
+            if run.error_streak >= _ERROR_STREAK_LIMIT:
+                self.hub.log(run, name, "", "stopped: too many mistakes in a row")
+                raise GiveUp("The model kept making mistakes with the screen tools, so I stopped it. "
+                             "A stronger model may manage this command.")
+        else:
+            run.error_streak = 0
+        notes = run.take_notes()
+        if notes:                                # what the owner said while this step ran goes to the model with its result
+            result = dict(result)
+            result["text"] = (result["text"] + "\n\n" + joined_note(notes)).strip()
+        return result
+
+    def _execute(self, run: Run, name: str, args: dict | None) -> dict:
+        if name not in TOOL_NAMES:
+            return {"text": f"There is no tool called {name}. The tools are: {', '.join(sorted(TOOL_NAMES))}.",
+                    "image": None, "is_error": True}
+        try:
+            args = self._clean_args(name, args)
+            nudge = self._repeat_check(run, name, args)
+            if nudge:
+                return {"text": nudge, "image": None, "is_error": True}
+            if name in FRONT_TOOLS:
+                # every one of these works on the app in front; a name the model gives can't redirect it
+                front = self._front(fresh=True)
+                named = args.pop("app", None) if name != "menu_click" else args.get("app")
+                if named and front and not same_app(named, front):
+                    return {"text": f"This works on the app in front, which is {front}. To work in {named}, "
+                                    "call open_app first.", "image": None, "is_error": True}
+                if name == "menu_click":
+                    if not front:
+                        return {"text": UNKNOWN_FRONT_TEXT, "image": None, "is_error": True}
+                    args["app"] = front
+            if name == "ask_user":
+                question = args.get("question", "").strip()[:300]
+                if not question:
+                    return {"text": "ask_user needs a question.", "image": None, "is_error": True}
+                self._safely(self.show, run)
+                self._notify(question)
+                try:
+                    reply = self.hub.ask_question(run, question)
+                finally:
+                    run.fresh = False           # the owner may have changed what is in front meanwhile
+                    if not run.stop_event.is_set():
+                        self._safely(self.unshow, run, run.seen_app)
+                if reply is None:
+                    return self._nobody_answered(run, question)
+                text = f"The owner answered: {reply}" if reply else "The owner closed the question without answering."
+                return {"text": text, "image": None, "is_error": False}
+            self._check_caps(run, name)
+            if name == "wait":
+                self.hub.set_status("Waiting for the screen")
+                self._pause(run, max(0.0, min(args.get("seconds", 1.0), 10.0)))
+                run.fresh = False               # the screen had time to change
+                return {"text": "Waited.", "image": None, "is_error": False}
+            if name == "see":
+                self.hub.set_status("Looking at the screen")
+                run.looks += 1
+                seen, problem = self._look(run)
+                if problem:
+                    return {"text": problem, "image": None, "is_error": True}
+                return {"text": seen["text"], "image": seen.get("image"), "is_error": False, "screen": True}
+            return self._act(run, name, args)
+        except MissingPermission as exc:
+            self.hub.log(run, name, "", f"failed: {exc} [{exc.detail}]")
+            if run.via == "mcp":                 # an outside agent has no card to read: it tells its owner itself
+                return {"text": str(exc), "image": None, "is_error": True}
+            raise GiveUp(str(exc)) from None
+        except ToolError as exc:
+            self.hub.log(run, name, "", f"failed: {exc}")
+            return {"text": str(exc), "image": None, "is_error": True, "acted": isinstance(exc, Unconfirmed)}
+
+    def _front(self, fresh: bool = False) -> str | None:
+        """The app in front. `fresh` asks macOS again instead of trusting an answer a second old."""
+        if fresh:
+            self.backend.forget_front()
+        return self.backend.front_app()
+
+    @staticmethod
+    def _forget(run: Run):
+        """Nothing on the screen is known any more: not its ids, not what the keyboard is on."""
+        run.labels, run.roles, run.secret_on_screen, run.focus, run.seen_app = {}, {}, None, None, None
+        run.fresh = run.own_window = False
+
+    def _no_go(self, run: Run, *apps) -> str | None:
+        """Words for the model when an app may not be looked at or touched in this run, else None."""
+        off = self._off_limits(*apps)
+        if off:
+            return off
+        if run.via == "terminal" and run.home_app and any(same_app(app, run.home_app) for app in apps if app):
+            return HOME_TEXT                    # a Go is typed in that terminal: a model must never type there
+        return None
+
+    def _look(self, run: Run) -> tuple[dict | None, str | None]:
+        """One look at the window in front: (what was seen, None), or (None, why it isn't shown).
+
+        Every look goes through here, so no look ever hands a model a window it may not see: a blocked
+        app, this app's own page, or the terminal the command was given in."""
+        problem = self._no_go(run, self._front(fresh=True))
+        if problem:
+            self._forget(run)
+            return None, problem
+        seen = self.backend.see()
+        front = self._front(fresh=True) or seen.get("app")       # asked again: it may have changed meanwhile
+        problem = self._no_go(run, front, seen.get("app"))
+        if not problem and not _norm_app(front):
+            problem = UNKNOWN_FRONT_TEXT
+        if problem:
+            self._forget(run)
+            return None, problem
+        self._remember(run, seen, front)
+        if run.own_window:
+            return None, OWN_WINDOW_TEXT
+        return seen, None
+
+    @staticmethod
+    def _pause(run: Run, seconds: float):
+        end = time.time() + seconds
+        while time.time() < end:
+            if run.stop_event.wait(min(0.1, max(0.0, end - time.time()))):
+                raise Stopped()
+
+    def _off_limits(self, *apps) -> str | None:
+        """Words for the model when an app may not be looked at or touched, else None."""
+        only = {_norm_app(a) for a in self.settings["only_apps"]}
+        for app in apps:
+            name = _norm_app(app)
+            if not name:
+                continue
+            if app_listed(app, self.settings["blocked_apps"]):
+                return (f"{app} is off limits, so nothing was looked at or done there. "
+                        "Say so in your final answer.")
+            if only and name not in only:
+                return (f"{app} is outside the apps this is limited to ({', '.join(self.settings['only_apps'])}), "
+                        "so nothing was looked at or done there. Say so in your final answer.")
+        return None
+
+    def _remember(self, run: Run, seen: dict, front: str | None = None):
+        """Keep what the latest look showed: only these ids can be clicked, by these names."""
+        run.seen_app = front or self.backend.front_app()
+        run.seen_window = seen.get("window")
+        run.fresh = True
+        elements = seen.get("elements")
+        if elements is None:
+            elements = [{"id": k, "role": "", "label": v} for k, v in (seen.get("labels") or {}).items()]
+        run.own_window = is_own_window(run.seen_app, {**seen, "elements": elements}, run.home_app,
+                                       self.settings["browser_apps"])
+        if run.own_window:
+            elements = []                      # nothing on this app's own page can be clicked by a model
+        run.labels = {e["id"]: e.get("label") or "" for e in elements}
+        run.roles = {e["id"]: e.get("role") or "" for e in elements}
+        run.secret_on_screen = has_secret_field(
+            [{"role": e.get("role") or "", "label": e.get("label") or ""} for e in elements])
+        if seen.get("focus"):
+            run.focus = seen["focus"]          # the look itself saw what the keyboard is on: better than a guess
+
+    @staticmethod
+    def _repeat_check(run: Run, name: str, args: dict) -> str | None:
+        """Catch a model that sends the very same call over and over."""
+        key = name + " " + json.dumps(args, sort_keys=True, default=str)
+        if key == run.last_call:
+            run.repeats += 1
+        else:
+            run.last_call, run.repeats = key, 1
+        nudge_at, stop_at = _REPEAT_LIMITS.get(name, _REPEAT_DEFAULT)
+        if run.repeats >= stop_at:
+            raise GiveUp("The model kept repeating the same step, so I stopped it. "
+                         "Try saying it another way, or pick a stronger model.")
+        if run.repeats >= nudge_at:
+            if name == "see":
+                return ("You have looked several times in a row without acting. Act on the list you have, "
+                        "call wait if the screen is still loading, or give your final answer.")
+            return ("You have sent this same step several times in a row and it isn't getting you further. "
+                    "Try a different step, call ask_user, or finish and say what is in the way.")
+        return None
+
+    # what each argument must be; anything else goes back to the model as a mistake to fix
+    _ARG_TYPES = {"app": str, "on": str, "label": str, "text": str, "key": str, "keys": str,
+                  "direction": str, "name": str, "path": str, "question": str,
+                  "x": int, "y": int, "count": int, "amount": int, "seconds": float,
+                  "press_return": bool}
+
+    def _clean_args(self, name: str, args) -> dict:
+        if args is None:
+            return {}
+        if not isinstance(args, dict):
+            raise ToolError(f"The arguments for {name} must be an object.")
+        clean = {}
+        for key, value in args.items():
+            kind = self._ARG_TYPES.get(key)
+            if kind is None or value is None:
+                continue                                   # unknown or empty arguments are dropped
+            if kind is bool:
+                if isinstance(value, bool):
+                    clean[key] = value
+                elif isinstance(value, str) and value.strip().lower() in ("true", "false", "yes", "no", "1", "0"):
+                    clean[key] = value.strip().lower() in ("true", "yes", "1")
+                else:
+                    raise ToolError(f"`{key}` must be true or false.")
+            elif kind is str:
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and key in ("on", "text", "key"):
+                    value = str(value)                     # a model may send the id 12 or the text 2026 as a number
+                if not isinstance(value, str):
+                    raise ToolError(f"`{key}` must be text.")
+                clean[key] = value if key == "text" else value.strip()
+            else:
+                if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+                    raise ToolError(f"`{key}` must be a number.")
+                try:
+                    number = float(value)
+                    clean[key] = number if kind is float else int(number)
+                except (ValueError, OverflowError):
+                    raise ToolError(f"`{key}` must be a number.") from None
+        return clean
+
+    def _check_caps(self, run: Run, name: str):
+        """After so many steps or minutes on one command, ask whether to go on."""
+        over_time = time.time() > run.cap_deadline
+        over_actions = name in ACT_TOOLS and run.actions >= run.cap_actions
+        over_looks = name not in ACT_TOOLS and run.looks >= run.cap_looks
+        if not (over_time or over_actions or over_looks):
+            return
+        mins = self.settings["max_minutes"]
+        if over_actions:
+            question = f"{run.actions} actions so far on this command. Go on?"
+        elif over_looks:
+            question = f"It has looked at the screen {run.looks} times on this command. Go on?"
+        else:
+            question = f"This command has run over {mins} minutes. Go on?"
+        go = self._ask(run, question)
+        if go is None and run.via != "mcp":      # an outside agent's turn ends below, as it does after a No
+            self.hub.log(run, name, "", "nobody answered")
+            self._nobody_answered(run, question)
+        if not go:
+            self.hub.log(run, name, "", "stopped at the cap")
+            run.stop_event.set()
+            raise Stopped()
+        run.cap_actions = run.actions + self.settings["max_actions"]
+        run.cap_looks = run.looks + self.settings["max_actions"] * 3
+        run.cap_deadline = time.time() + mins * 60
+
+    @staticmethod
+    def _signature(name: str, args: dict, front: str | None, label: str | None, window: str | None = None) -> str:
+        """What a Go was given for: the step, the app, its window, and the real name of what it touches."""
+        core = {k: v for k, v in args.items() if k not in ("on", "label")}
+        return json.dumps([name, "" if name in NAMED_TOOLS else _norm_app(front), window or "", label or "", core],
+                          sort_keys=True, default=str)
+
+    def _after_go(self, run: Run, name: str, args: dict, front: str | None, label: str | None,
+                  sig: str, target: str) -> str | None:
+        """The Go was for one app and one window. See that they are in front again, or do nothing.
+
+        The owner may have answered on this app's own page, in another app or in another tab. If the
+        step can't land where it was meant to, it isn't done, and the Go still counts once when the
+        model sends the same step again from the right place."""
+        if name in NAMED_TOOLS:                               # neither needs its app in front, and close_window
+            return None                                       # closes the very window the card was about
+        carry = (sig, time.time() + 90, front)
+        now = self._front(fresh=True)
+        if _norm_app(now) != _norm_app(front):
+            self._safely(self.backend.activate, front)        # bring the app the Go was for back to the front
+            now = self._front(fresh=True)
+        if _norm_app(now) != _norm_app(front):
+            self._forget(run)
+            run.approved = carry
+            self.hub.log(run, name, target, "not done: the front app changed while it waited")
+            return (f"While that waited, the front app changed from {front} to {now or 'something else'}, "
+                    f"so nothing was done. Call open_app for {front}, call see, and send the step again. "
+                    "The owner has already said yes to it.")
+        run.looks += 1
+        seen, problem = self._look(run)                       # the window in front may have changed too
+        if problem:
+            run.approved = carry
+            self.hub.log(run, name, target, "not done: the window changed while it waited")
+            return (f"{problem} The owner has already said yes to the step that waited: send it again once "
+                    "the right window is in front.")
+        if name == "click" and run.labels.get(args["on"]) != label:
+            run.approved = carry
+            self.hub.log(run, name, target, "not done: the screen changed while it waited")
+            return ("The screen changed while that waited, so nothing was done. Call see and send the step "
+                    "again. The owner has already said yes to it.")
+        return None
+
+    def _to_close(self, run: Run, args: dict) -> tuple[list[dict], str | None]:
+        """The windows of the app that close_window names, the front one first, with the app's own name put in
+        `args`. Or none, and words for the model that say why there is nothing to close."""
+        apps = self.backend.open_apps()
+        app = next((name for name in apps if _norm_app(name) == _norm_app(args["app"])), None)
+        if not app and not run.quick:          # a plain command has to say the whole name: "the browser" can be any
+            app = match_label({name: name for name in apps}, args["app"])
+        if not app:
+            others = ", ".join(name for name in apps if not self._off_limits(name))
+            return [], f"No open app is called {args['app']}. These are open: {others}."
+        args["app"] = app
+        if self._no_go(run, app):
+            return [], None                    # not even its list of windows is looked at
+        windows = self.backend.windows(apps[app])
+        return windows, None if windows else f"{app} has no window open, so there is nothing to close."
+
+    def _act(self, run: Run, name: str, args: dict) -> dict:
+        def no(text: str, note: str | None = None, what: str = "") -> dict:
+            if note:
+                self.hub.log(run, name, what, note)
+            return {"text": text, "image": None, "is_error": True}
+
+        problem = self._check_args(name, args)       # this also puts key names into their one spelling
+        if problem:
+            return no(problem)
+        front = self._front(fresh=True)
+        windows: list[dict] = []
+        if name == "close_window" and not self._no_go(run, args["app"]):
+            windows, problem = self._to_close(run, args)
+            if problem:
+                return no(problem)
+        # opening an app, or closing its window, is judged by that app; anything else by the app in front
+        problem = self._no_go(run, args[NAMED_TOOLS[name]] if name in NAMED_TOOLS else front)
+        if problem:
+            return no(problem, "refused: off limits")
+        combo = _norm_hotkey(args["keys"]) if name == "hotkey" else ""
+        leaves = combo in OWN_WINDOW_KEYS
+        if name not in NAMED_TOOLS:
+            if not _norm_app(front):
+                return no(UNKNOWN_FRONT_TEXT, "refused: can't tell which app is in front")
+            if run.seen_app and _norm_app(front) != _norm_app(run.seen_app):
+                was = run.seen_app
+                self._forget(run)                    # the owner, or something else, changed apps under us
+                return no(f"The front app is now {front}, not {was}, so nothing was done. Call see, then go on.")
+            if not run.fresh:
+                # A step never lands in a window that hasn't been looked at since the screen last changed.
+                # It could be a password manager, or this app's own page with its Go button.
+                run.looks += 1
+                seen, problem = self._look(run)
+                if problem and not (leaves and run.own_window):
+                    return no(problem, "refused: " + ("this app's own window" if run.own_window
+                                                      else "the window may not be looked at"))
+            if run.own_window and not leaves:
+                return no(OWN_WINDOW_TEXT, "refused: this app's own window")
+        label, role = None, ""
+        if name == "click":
+            if args["on"] not in run.labels:
+                # an id that isn't from the latest look can't be checked, so it isn't clicked
+                return no(f"{args['on']} isn't an element on the latest screen list. Call see, then click "
+                          "an id from that list.")
+            label = run.labels[args["on"]]         # the real name, which may be empty: never the model's word for it
+            role = run.roles.get(args["on"], "")
+            if not names_match(args.get("label"), label):
+                # a stale id, or the wrong element: say what it really is and let the model choose again
+                return no(f'{args["on"]} is "{label}", not "{args.get("label")}". Check the latest screen '
+                          "list and click the id you mean, with its name from the list.")
+        if run.focus == "secret" and (name == "type_text" or combo in PASTE_HOTKEYS):
+            return no("That is a password or card field, and nothing is typed or pasted there for the owner. "
+                      "Call ask_user to have the owner type it, then go on.", "refused", "a password field")
+        target = self._target(name, args, front, label)
+
+        judge = dict(settings=self.settings, front_app=front, element_label=label, element_role=role,
+                     focus=run.focus, secret_on_screen=run.secret_on_screen, typed_before=run.typed_run)
+        verdict, reason = decide(name, args, **judge)
+        carried = run.approved
+        if carried and not (leaves or (name == "open_app" and same_app(args.get("name"), carried[2]))):
+            # A Go that is still owed survives only the way back to its window: opening that app, or
+            # leaving this app's own page. Any other step, and it is gone: it was for that step there.
+            run.approved = None
+        if verdict == "ask":
+            window = run.seen_window if run.fresh else None
+            sig = self._signature(name, args, front, label, window)
+            if not (carried and carried[0] == sig and time.time() < carried[1]):
+                # the reason under "auto mode is off" or "this app always asks" is the one that says
+                # how much is at stake, so it words the card and decides whether a spoken yes will do
+                plain_verdict, plain_reason = decide(name, args, plain=True, **judge)
+                shown = plain_reason if plain_verdict == "ask" else reason
+                question = confirm_question(name, args, front, label, shown, role, hide_text=run.quick)
+                whole = confirm_question(name, args, front, label, shown, role, hide_text=run.quick, limit=4000)
+                strict = needs_click(args, label, f"{reason} | {plain_reason}")
+                notice = f"Waiting for your Go to type in {front}." if name == "type_text" else question
+                go = self._ask(run, question, strict=strict, back_to=front, notice=notice,
+                               more=whole if whole != question else None)
+                if go is None:
+                    self.hub.log(run, name, target, "nobody answered")
+                    return self._nobody_answered(run, question)
+                if not go:
+                    self.hub.log(run, name, target, "you said no")
+                    return {"text": "The owner said no to this step. Do not try it another way. "
+                                    "Go on with the rest, or finish and say what is left.",
+                            "image": None, "is_error": False}
+                if run.stop_event.is_set() or run.state != "running":      # the run ended while the card waited
+                    raise Stopped()
+                problem = self._after_go(run, name, args, front, label, sig, target)
+                if problem:
+                    return no(problem)
+        if run.stop_event.is_set() or run.state != "running":
+            raise Stopped()
+        self.hub.set_status(describe(name, args, front, label))
+        run.labels, run.roles = {}, {}     # the screen is about to change, so the old ids vouch for nothing
+        run.secret_on_screen = None        # and whether a password field is about is unknown until the next look
+        run.seen_app = None
+        run.fresh = run.own_window = False
+        self.backend.should_stop = run.stop_event.is_set      # so a run of key presses can be cut short
+        try:
+            result = self.backend.act(name, {**args, "window": windows[0]} if windows else args)
+        finally:
+            try:
+                del self.backend.should_stop
+            except AttributeError:
+                pass
+        run.actions += 1
+        run.steps.append({"tool": name, "args": dict(args), "label": label if name == "click" else None})
+        self._track_focus(run, name, args, role, label, front, self.settings)
+        if name == "type_text":
+            run.typed_run = (run.typed_run + str(args.get("text") or ""))[:400]
+        elif name != "scroll" and not (name == "press" and args.get("key") in
+                                       ("left", "right", "up", "down", "home", "end", "delete", "forwarddelete")):
+            run.typed_run = ""             # the keyboard went somewhere else
+        self.hub.log(run, name, target, "done after your Go" if verdict == "ask" else "done")
+        self.hub.touch()
+        left = sum(window["shown"] for window in windows[1:])
+        if left:
+            result += f" {args['app']} still has {left} more window{'s' if left > 1 else ''} on screen."
+        out = {"text": result, "image": None, "is_error": False, "acted": True}
+        if run.quick:
+            return out
+        if not self.settings["auto_look"]:
+            out["text"] = result + " Call see to check the result."
+            return out
+        try:                               # look again right away, so the model needn't spend a turn asking
+            self._pause(run, getattr(self.backend, "settle", 0.0) * (2 if name == "open_app" else 1))
+            seen, problem = self._look(run)
+            if problem:                    # the step put a window in front that isn't shown to a model
+                out["text"] = f"{result} {problem}"
+                return out
+            out.update(text=f"{result}\n\nThe screen now:\n{seen['text']}", image=seen.get("image"), screen=True)
+        except MissingPermission:
+            raise
+        except ToolError as exc:
+            out["text"] = f"{result} I couldn't look at the screen afterwards ({exc}) Call see."
+        return out
+
+    @staticmethod
+    def _track_focus(run: Run, name: str, args: dict, role: str, label: str | None, front: str | None,
+                     settings: Settings):
+        """Keep track of what the keyboard is on, as far as it can be known without a look."""
+        if name == "click":
+            run.focus = field_kind(role, label or "")
+        elif name == "hotkey":
+            combo = _norm_hotkey(args.get("keys", ""))
+            if combo in SEARCH_FOCUS_HOTKEYS and app_listed(front, settings["browser_apps"]):
+                run.focus = "search"           # the browser's own address bar
+            elif "tab" in combo.split("+"):
+                run.focus = "tabbed"
+            elif combo not in KEEPS_FOCUS_HOTKEYS:
+                run.focus = None
+        elif name == "press":
+            key = _norm_key(args.get("key"))
+            if key == "tab":
+                run.focus = "tabbed"           # somewhere else now, and there is no telling where
+            elif key in ("escape", "esc") or key in RETURN_KEYS:
+                run.focus = None
+        elif name == "type_text":
+            text = str(args.get("text") or "")
+            if args.get("press_return") or "\n" in text or re.search(r"\\[nr]", text):
+                run.focus = None
+        elif name in ("open_app", "close_window", "menu_click"):
+            run.focus = None
+
+    @staticmethod
+    def _check_args(name: str, args: dict) -> str | None:
+        """Words for the model when a step's arguments won't do, else None. Key names are put into
+        their one spelling here, so what the gate judges is exactly what gets pressed."""
+        if name == "click":
+            if not args.get("on"):
+                return "click needs `on`: an element id from the latest screen list."
+        elif name == "type_text":
+            text = args.get("text")
+            if not isinstance(text, str) or text == "":
+                return "type_text needs text."
+            if text.lstrip().startswith("-"):
+                return ("Text that starts with a dash can't be typed in one go. Type the dash with "
+                        "press, then type the rest.")
+            if "\t" in text or re.search(r"\\t", text):
+                return ("Type one field at a time: the text can't hold a Tab. Click the next field, or "
+                        "call press with tab, then type the rest.")
+            if _CONTROL_RE.search(text) or _ESCAPE_RE.search(text):
+                return ("The text can't hold control characters or key escapes. Type plain text, and "
+                        "call press for a key.")
+        elif name == "press":
+            if not str(args.get("key") or "").strip():
+                return "press needs a key."
+            key = canon_key(args.get("key"))
+            if not key:
+                return ("press needs the name of a key: return, tab, escape, space, delete, forward_delete, "
+                        "up, down, left, right, home, end, page_up, page_down or f1 to f12. To type letters "
+                        "or digits, call type_text.")
+            args["key"] = key
+            if "count" in args:
+                args["count"] = max(1, min(int(args["count"] or 1), 20))
+        elif name == "hotkey":
+            keys = canon_hotkey(args.get("keys"))
+            if not keys:
+                return ("hotkey needs keys: one key held with cmd, ctrl or alt, like cmd,s. "
+                        "For a key by itself call press, and for text call type_text.")
+            args["keys"] = keys
+        elif name == "scroll":
+            if str(args.get("direction") or "down").lower() not in ("up", "down", "left", "right"):
+                return "scroll needs a direction: up, down, left or right."
+            args["direction"] = str(args.get("direction") or "down").lower()
+            if "amount" in args:
+                args["amount"] = max(1, min(int(args["amount"] or 5), 30))
+        elif name == "open_app":
+            if not plain_app_name(args.get("name")):
+                return "open_app needs the app's everyday name, such as Safari."
+        elif name == "close_window":
+            if not plain_app_name(args.get("app")):
+                return "close_window needs the app's everyday name, such as Safari."
+        elif name == "menu_click":
+            if not str(args.get("app") or "").strip() or not str(args.get("path") or "").strip():
+                return "menu_click needs the app and a path like File > Save."
+            if str(args["path"]).startswith("-"):
+                return "menu_click needs a path like File > Save."
+        return None
+
+    @staticmethod
+    def _target(name: str, args: dict, front: str | None, label: str | None) -> str:
+        """What the action log records. Typed text is never written down, only its length."""
+        app = front or ""
+        if name == "click":
+            what = label or f"an unnamed element ({args.get('on')})"
+            return f"{what} in {app}".strip()
+        if name == "type_text":
+            tail = " + Return" if args.get("press_return") else ""
+            return f"{len(args.get('text') or '')} characters{tail} in {app}".strip()
+        if name == "press":
+            count = int(args.get("count") or 1)
+            times = f" x{count}" if count > 1 else ""
+            return f"{args.get('key')}{times} in {app}".strip()
+        if name == "hotkey":
+            return f"{_norm_hotkey(args.get('keys', ''))} in {app}".strip()
+        if name == "scroll":
+            return f"{args.get('direction')} in {app}".strip()
+        if name in NAMED_TOOLS:
+            return str(args.get(NAMED_TOOLS[name]))
+        if name == "menu_click":
+            return f"{args.get('path')} in {app}"
+        return ""
+
+# ---------------------------------------------------------------------------
+# Runners
+# ---------------------------------------------------------------------------
+
+class RunError(Exception):
+    """The run failed. The text is shown on an error card."""
+
+
+def friendly_error(text: str) -> str:
+    text = (text or "").strip() or "The model stopped without an answer."
+    low = text.lower()
+    if "limit" in low and ("usage" in low or "weekly" in low or "hit your" in low or "rate" in low):
+        return text + " You can switch to a local model in Settings."
+    if "authentication" in low or "not signed in" in low or "isn't signed in" in low or "/login" in low:
+        return ("Claude Code isn't signed in on this Mac. Open Terminal, run claude and sign in, "
+                "or switch to a local model in Settings.")
+    return text[:500]
+
+
+def _image_b64(path: str | None, limit: int = 4_000_000) -> str | None:
+    if not path:
+        return None
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    if not data or len(data) > limit:
+        return None
+    return base64.b64encode(data).decode("ascii")
+
+
+def kill_group(proc: subprocess.Popen, patience: float = 3.0):
+    """End a program and everything it started: asked first, then forced. Returns at once."""
+    def send(sig):
+        try:
+            os.killpg(proc.pid, sig)
+        except (OSError, ProcessLookupError):
+            pass
+
+    def finish():
+        try:
+            proc.wait(patience)
+        except subprocess.TimeoutExpired:
+            send(signal.SIGKILL)
+            proc.wait()
+    if proc.poll() is None:
+        send(signal.SIGTERM)
+        threading.Thread(target=finish, daemon=True).start()
+
+
+class Ahead:
+    """A `claude` program started while the owner is still speaking. It has its screen tools connected and waits
+    for its words on stdin. Its tool calls are refused until a run takes it, because no run has its pipe id yet."""
+
+    def __init__(self, runner: "ClaudeCodeRunner"):
+        self.pipe = "ahead-" + uuid.uuid4().hex[:10]
+        self.asked = runner.ahead_command(self.pipe), runner.env()
+        self.proc = runner.spawn(*self.asked, folder="ahead")
+
+    def fits(self, runner: "ClaudeCodeRunner") -> bool:
+        """Still up, and started with the settings as they are now."""
+        return self.proc.poll() is None and self.asked == (runner.ahead_command(self.pipe), runner.env())
+
+    def end(self):
+        kill_group(self.proc)
+        for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+class ClaudeCodeRunner:
+    """Claude Code headless, with the screen tools attached over MCP."""
+
+    def __init__(self, engine: "Engine"):
+        self.engine = engine
+        self.settings = engine.settings
+
+    def model(self) -> str | None:
+        if self.settings["source"] == "local":
+            return (self.settings["local_model"] or {}).get("id")
+        return self.settings["claude_model"] or None
+
+    def ahead_command(self, pipe: str) -> list[str]:
+        """The command for a program that starts now and is given its words later, as 1 line of JSON."""
+        return self.command(pipe, True, self.model()) + ["--input-format", "stream-json"]
+
+    def spawn(self, cmd: list[str], env: dict, folder: str) -> subprocess.Popen:
+        workdir = home_dir() / "runs" / folder           # an empty folder, so no project's files are read
+        workdir.mkdir(parents=True, exist_ok=True)
+        return subprocess.Popen(cmd, cwd=str(workdir), env=env, text=True, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+
+    def command(self, run: Run | str, with_tools: bool, model: str | None) -> list[str]:
+        """The `claude` command line. `run` is the run, or the pipe id its screen tools will call with."""
+        cmd = [find_tool(self.settings["claude_bin"]), "-p",
+               "--output-format", "stream-json", "--verbose",
+               "--restricted", "--tools", "",
+               "--strict-mcp-config",
+               "--permission-prompts", "none",
+               "--no-session-persistence",
+               "--system-prompt", SYSTEM_PROMPT if with_tools else ASK_PROMPT]
+        if with_tools:
+            config = {"mcpServers": {"screen": {
+                "command": sys.executable,
+                "args": [str(Path(__file__).resolve()), "mcp",
+                         "--sidecar", self.engine.base_url, "--run", run if isinstance(run, str) else run.id]}}}
+            cmd += ["--mcp-config", json.dumps(config),
+                    "--allowedTools", "mcp__screen", "mcp__screen__*"]
+        if model:
+            cmd += ["--model", model]
+        if self.settings["source"] == "claude":      # a local model behind Claude Code may not know the word
+            cmd += ["--effort", self.settings["claude_effort"]]
+        return cmd
+
+    def env(self) -> dict:
+        env = dict(os.environ)
+        env["PATH"] = tool_path()
+        env["LURCH_HOME"] = str(home_dir())
+        if self.settings["source"] == "claude" and self.settings["claude_auth"] == "plan":
+            # on the plan sign-in, a key left in the environment must not quietly take the bill
+            env.pop("ANTHROPIC_API_KEY", None)
+            env.pop("ANTHROPIC_AUTH_TOKEN", None)
+        if self.settings["source"] == "local":
+            chosen = self.settings["local_model"] or {}
+            if chosen.get("source") == "ollama":
+                env["ANTHROPIC_BASE_URL"] = self.settings["ollama_url"].rstrip("/")
+                env["ANTHROPIC_AUTH_TOKEN"] = "ollama"
+                env["ANTHROPIC_API_KEY"] = ""
+            else:
+                env["ANTHROPIC_BASE_URL"] = self.settings["omlx_url"].rstrip("/")
+                env["ANTHROPIC_AUTH_TOKEN"] = self.settings["omlx_key"] or "omlx"
+                env["ANTHROPIC_API_KEY"] = ""
+        return env
+
+    def title(self, run: Run, command: str) -> str:
+        """A second, short Claude Code call that has no tools, whose reply is the title."""
+        cmd = self.command(run, False, self.model())
+        cmd[cmd.index("--system-prompt") + 1] = TITLE_PROMPT
+        if "--effort" in cmd:
+            cmd[cmd.index("--effort") + 1] = CLAUDE_EFFORTS[0]        # 5 words need no thought
+        workdir = home_dir() / "runs" / run.id
+        workdir.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.Popen(cmd, cwd=str(workdir), env=self.env(), text=True, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            out, _ = proc.communicate(command, timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            return ""
+        final = ""
+        for line in out.splitlines():
+            if line.startswith("{"):
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("type") == "result" and not event.get("is_error"):
+                    final = str(event.get("result") or "")
+        return final
+
+    def run(self, run: Run, with_tools: bool = True) -> str:
+        words = (self.engine.follow_up_note() if with_tools else "") + run.text
+        ahead = self.engine.take_ahead(self) if with_tools else None
+        if ahead:
+            run.pipe = ahead.pipe
+            line = json.dumps({"type": "user", "message": {"role": "user", "content": words}}) + "\n"
+            final = self._follow(run, ahead.proc, line)
+            if final is not None:
+                return final
+            run.pipe = ""                                # it went away before a word came out: start another
+        try:
+            proc = self.spawn(self.command(run, with_tools, self.model()), self.env(), folder=run.id)
+        except FileNotFoundError:
+            raise RunError("Claude Code isn't installed on this Mac, or isn't on the path.") from None
+        final = self._follow(run, proc, words)
+        if final is None:
+            raise RunError(friendly_error(""))
+        return final
+
+    def _follow(self, run: Run, proc: subprocess.Popen, words: str) -> str | None:
+        """Give a `claude` program its words and read it to its answer. None when it ended without a sound."""
+        run.proc = proc
+        run.mark("process")
+        if run.stop_event.is_set():                      # Stop came while the program was starting
+            kill_group(proc)
+            raise Stopped()
+        errors: list[str] = []
+
+        def read_errors():
+            with proc.stderr:
+                errors.extend(proc.stderr.readlines()[-40:])
+        err_thread = threading.Thread(target=read_errors, daemon=True)
+        err_thread.start()
+        try:
+            proc.stdin.write(words)
+            proc.stdin.close()
+        except OSError:
+            pass
+        final, is_error, api_error, heard, ended = None, False, None, False, False
+        for line in proc.stdout:
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            heard = True
+            kind = event.get("type")
+            if kind == "system" and event.get("subtype") == "init":
+                run.mark("ready")
+            if kind == "assistant" and not event.get("is_api_error_message"):
+                run.mark("first_output")
+                run.turns += 1
+            if kind == "assistant" and event.get("is_api_error_message"):
+                blocks = (event.get("message") or {}).get("content") or []
+                api_error = " ".join(b.get("text", "") for b in blocks if isinstance(b, dict)) or api_error
+            elif kind == "result":
+                final = event.get("result")
+                is_error = bool(event.get("is_error"))
+                spent = event.get("duration_api_ms")
+                if isinstance(spent, (int, float)) and not isinstance(spent, bool):
+                    run.model_seconds = spent / 1000
+                ended = True
+                break                                    # the answer is whole: the program needs 0.4 s more to close
+        if ended:
+            threading.Thread(target=self._see_out, args=(proc,), daemon=True).start()
+        else:
+            proc.stdout.close()
+            code = proc.wait()
+            err_thread.join(timeout=2)
+            is_error = is_error or code != 0
+        if run.stop_event.is_set():
+            raise Stopped()
+        if not heard and not errors:
+            return None
+        if is_error or not (final or "").strip():
+            raise RunError(friendly_error(final or api_error or "".join(errors)[-400:]))
+        return final.strip()
+
+    @staticmethod
+    def _see_out(proc: subprocess.Popen):
+        """Let a program that has given its answer close by itself, and end it if it doesn't."""
+        with proc.stdout:
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                kill_group(proc)
+
+
+# ---------------------------------------------------------------------------
+# Reading what a local model wrote
+# ---------------------------------------------------------------------------
+
+_THINK_BLOCK_RE = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.S | re.I)
+_THINK_OPEN_RE = re.compile(r"<think(?:ing)?>", re.I)
+_THINK_CLOSE_RE = re.compile(r"</think(?:ing)?>", re.I)
+_CALL_ARG_KEYS = ("arguments", "parameters", "args", "input")
+
+
+def strip_thinking(text: str | None) -> str:
+    """Drop a model's thinking, however much of its tags made it into the reply."""
+    text = _THINK_BLOCK_RE.sub("", text or "")
+    close = _THINK_CLOSE_RE.search(text)
+    if close:                                   # a closing tag alone: everything before it was thinking
+        text = text[close.end():]
+    opened = _THINK_OPEN_RE.search(text)
+    if opened:                                  # an opening tag alone: it ran out of room mid-thought
+        text = text[:opened.start()]
+    return text.strip()
+
+
+def clean_answer(text: str | None) -> str:
+    """A final answer as plain words for a small card."""
+    text = strip_thinking(text)
+    text = re.sub(r"\*\*|`", "", text)
+    text = re.sub(r"^\s{0,3}(?:#{1,6}|[-*\u2022])\s+", "", text, flags=re.M)
+    return re.sub(r"\s*\n\s*", " ", text).strip()
+
+
+def _as_call(obj) -> dict | None:
+    """{"name": tool, "args": {...}} from any of the usual spellings of a tool call, or None."""
+    if not isinstance(obj, dict):
+        return None
+    if isinstance(obj.get("function"), dict):
+        obj = obj["function"]
+    name = obj.get("name") or obj.get("tool") or obj.get("tool_name") or obj.get("function")
+    if not isinstance(name, str):
+        return None
+    name = name.strip()
+    if name.startswith("mcp__screen__"):
+        name = name[len("mcp__screen__"):]
+    if name not in TOOL_NAMES:
+        return None
+    args = next((obj[k] for k in _CALL_ARG_KEYS if k in obj), {})
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return None
+    if args is None:
+        args = {}
+    return {"name": name, "args": args} if isinstance(args, dict) else None
+
+
+def _json_values(text: str) -> list[tuple[int, int, object]]:
+    """Every JSON object or list that starts somewhere in the text, outermost first."""
+    decoder = json.JSONDecoder()
+    out, i = [], 0
+    while i < len(text):
+        starts = [k for k in (text.find("{", i), text.find("[", i)) if k != -1]
+        if not starts:
+            break
+        j = min(starts)
+        try:
+            value, end = decoder.raw_decode(text, j)
+            out.append((j, end, value))
+            i = end
+        except ValueError:
+            i = j + 1
+    return out
+
+
+# Gemma 4 writes a tool call its own way: <|tool_call>call:name{key:value,...}<tool_call|>, with bare keys
+# and <|"|> on both sides of every string. A server turns that into a proper call only when both markers
+# are there, and the model sometimes leaves the first one out. What is left then arrives as plain text.
+_GEMMA_QUOTE = '<|"|>'
+_GEMMA_CALL_RE = re.compile(r"(?:<\|tool_call>\s*)?\bcall:([\w.-]+)\s*(?=\{)")
+_GEMMA_CALL_END_RE = re.compile(r"\s*<tool_call\|>")
+_GEMMA_KEY_RE = re.compile(r"[\w.-]+")
+_GEMMA_BARE_RE = re.compile(r"[^,}\]]*")
+# what only a tool call is written with: a reply that still holds any of it is not an answer
+_CALL_MARKUP_RE = re.compile(r"<\|?tool_call\|?>|</tool_call>|\[TOOL_CALLS\]|<function=|\bcall:[\w.-]+\s*\{")
+
+
+def _gemma_value(text: str, i: int) -> tuple[object, int]:
+    """One value in Gemma's call syntax, from text[i] on: the value, and where it ends.
+    Raises ValueError for text that isn't in that syntax."""
+    while text[i:i + 1].isspace():
+        i += 1
+    if text.startswith(_GEMMA_QUOTE, i):
+        start = i + len(_GEMMA_QUOTE)
+        end = text.find(_GEMMA_QUOTE, start)
+        if end == -1:
+            raise ValueError("a string was left open")
+        return text[start:end], end + len(_GEMMA_QUOTE)
+    first = text[i:i + 1]
+    if first == '"':                            # some write the strings the JSON way
+        return json.JSONDecoder().raw_decode(text, i)
+    if first in ("{", "["):
+        close = "}" if first == "{" else "]"
+        items: list = []
+        i += 1
+        while True:
+            while text[i:i + 1].isspace():
+                i += 1
+            if text[i:i + 1] == close:
+                break
+            if first == "{":
+                if text.startswith((_GEMMA_QUOTE, '"'), i):
+                    key, i = _gemma_value(text, i)
+                else:
+                    bare = _GEMMA_KEY_RE.match(text, i)
+                    if not bare:
+                        raise ValueError("a key is missing")
+                    key, i = bare.group(), bare.end()
+                while text[i:i + 1].isspace():
+                    i += 1
+                if text[i:i + 1] != ":" or not isinstance(key, str):
+                    raise ValueError("a key has no value")
+                value, i = _gemma_value(text, i + 1)
+                items.append((key, value))
+            else:
+                value, i = _gemma_value(text, i)
+                items.append(value)
+            while text[i:i + 1].isspace():
+                i += 1
+            if text[i:i + 1] == ",":
+                i += 1
+            elif text[i:i + 1] != close:
+                raise ValueError("a list or a set of arguments was left open")
+        return (dict(items) if first == "{" else items), i + 1
+    bare = _GEMMA_BARE_RE.match(text, i)
+    word = bare.group().strip()
+    if not word:
+        raise ValueError("a value is missing")
+    if word in ("true", "false"):
+        return word == "true", bare.end()
+    if word == "null":
+        return None, bare.end()
+    if re.fullmatch(r"-?\d+", word):
+        return int(word), bare.end()
+    if re.fullmatch(r"-?\d+\.\d+", word):
+        return float(word), bare.end()
+    return word, bare.end()                     # a string that lost its marks on the way
+
+
+_PY_CALL_RE = None
+
+
+def parse_text_calls(text: str | None) -> tuple[list[dict], str]:
+    """Tool calls a model wrote out as text instead of sending them properly.
+
+    Local models do this often: inside <tool_call> tags, as <function=name>{...}</function>, in
+    Gemma's call:name{...} form, in a fenced block, after [TOOL_CALLS], as bare JSON, or as a
+    Python-style call. Returns the calls, in order, and whatever text is left. Only this file's
+    tool names count, and every call still goes through the same gate as any other.
+    """
+    global _PY_CALL_RE
+    text = strip_thinking(text)
+    calls: list[tuple[int, dict]] = []
+    spans: list[tuple[int, int]] = []
+    for m in re.finditer(r"<function=([\w.-]+)>\s*(\{.*?\})\s*(?:</function>|$)", text, flags=re.S):
+        try:
+            call = _as_call({"name": m.group(1), "arguments": json.loads(m.group(2))})
+        except ValueError:
+            call = None
+        if call:
+            calls.append((m.start(), call))
+            spans.append((m.start(), m.end()))
+    for m in _GEMMA_CALL_RE.finditer(text):
+        if any(a <= m.start() < b for a, b in spans):
+            continue
+        try:
+            args, end = _gemma_value(text, m.end())
+            call = _as_call({"name": m.group(1), "arguments": args})
+        except (ValueError, RecursionError):
+            call = None
+        if call:
+            closing = _GEMMA_CALL_END_RE.match(text, end)
+            calls.append((m.start(), call))
+            spans.append((m.start(), closing.end() if closing else end))
+    for start, end, value in _json_values(text):
+        if any(a <= start < b for a, b in spans):
+            continue
+        items = value if isinstance(value, list) else [value]
+        found = [_as_call(item) for item in items]
+        if items and all(found):
+            calls += [(start, call) for call in found]
+            spans.append((start, end))
+    if not calls and ("```" in text or "tool_code" in text or
+                      re.match(r"\s*(?:print\()?\s*(?:" + "|".join(sorted(TOOL_NAMES)) + r")\(", text)):
+        if _PY_CALL_RE is None:
+            _PY_CALL_RE = re.compile(r"\b(" + "|".join(sorted(TOOL_NAMES)) + r")\((.*?)\)\s*(?=$|\n|```|\)|<)", re.S)
+        for m in _PY_CALL_RE.finditer(text):
+            try:
+                node = ast.parse(f"f({m.group(2)})", mode="eval").body
+                if not isinstance(node, ast.Call) or node.args:
+                    continue
+                args = {kw.arg: ast.literal_eval(kw.value) for kw in node.keywords if kw.arg}
+            except (SyntaxError, ValueError):
+                continue
+            calls.append((m.start(), {"name": m.group(1), "args": args}))
+            spans.append((m.start(), m.end()))
+    calls.sort(key=lambda item: item[0])
+    rest = text
+    for a, b in sorted(spans, reverse=True):
+        rest = rest[:a] + rest[b:]
+    rest = re.sub(r"</?tool_call>|<\|tool_call>|<tool_call\|>|\[TOOL_CALLS\]|```\w*|print\(\s*\)", "", rest).strip()
+    return [call for _, call in calls], rest
+
+
+# ---------------------------------------------------------------------------
+# Talking to a local model server
+# ---------------------------------------------------------------------------
+
+class _Wire:
+    """One way of talking to a local model server. The loop keeps its own plain history
+    and each wire writes it out the way its server wants it."""
+
+    label = "The local model server"
+
+    def __init__(self, settings: Settings, model: str):
+        self.settings = settings
+        self.model = model
+        self.prompt_mode = False            # the tools are described in the prompt, not sent as a list
+        self.send_images = bool(settings["send_screenshots"])
+        self.max_tokens = 2048 if settings["local_thinking"] else 1024
+
+    @staticmethod
+    def _call_text(calls: list[dict]) -> str:
+        return "\n".join("<tool_call>" + json.dumps({"name": c["name"], "arguments": c["args"]}) + "</tool_call>"
+                         for c in calls)
+
+    def _system(self, text: str, tools) -> str:
+        return text + (tool_manual() if self.prompt_mode and tools else "")
+
+
+class OpenAIWire(_Wire):
+    """oMLX, and anything else that speaks the OpenAI-style chat endpoint."""
+
+    label = "oMLX"
+
+    def request(self, history: list[dict], tools) -> tuple[str, dict, dict]:
+        messages = []
+        for m in history:
+            role = m["role"]
+            if role == "system":
+                messages.append({"role": "system", "content": self._system(m["text"], tools)})
+            elif role == "user":
+                if m.get("audio"):
+                    messages.append({"role": "user", "content": [
+                        {"type": "input_audio", "input_audio": {"data": m["audio"], "format": "wav"}},
+                        {"type": "text", "text": m["text"]}]})
+                elif m.get("image"):
+                    if self.send_images:
+                        messages.append({"role": "user", "content": [
+                            {"type": "text", "text": m["text"]},
+                            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + m["image"]}}]})
+                else:
+                    messages.append({"role": "user", "content": m["text"]})
+            elif role == "assistant":
+                if m.get("calls") and not self.prompt_mode:
+                    messages.append({"role": "assistant", "content": m["text"] or "", "tool_calls": [
+                        {"id": c["id"], "type": "function",
+                         "function": {"name": c["name"], "arguments": json.dumps(c["args"])}} for c in m["calls"]]})
+                else:
+                    messages.append({"role": "assistant",
+                                     "content": m["text"] or self._call_text(m.get("calls") or [])})
+            elif role == "tool":
+                if self.prompt_mode:
+                    messages.append({"role": "user", "content": f"Result of {m['name']}:\n{m['text']}"})
+                else:
+                    messages.append({"role": "tool", "tool_call_id": m["id"], "content": m["text"]})
+        body = {"model": self.model, "messages": messages, "stream": False,
+                "temperature": 0, "max_tokens": self.max_tokens}
+        if tools and not self.prompt_mode:
+            body["tools"] = tools
+        url = self.settings["omlx_url"].rstrip("/") + "/v1/chat/completions"
+        return url, _omlx_headers(self.settings), body
+
+    def read(self, data) -> dict:
+        try:
+            message = data["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError):
+            raise RunError("The local model server sent an answer in a form I can't read.") from None
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):           # some servers answer in parts
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        calls = []
+        raw_calls = message.get("tool_calls") if isinstance(message, dict) else None
+        for n, call in enumerate(raw_calls if isinstance(raw_calls, list) else []):
+            if not isinstance(call, dict):
+                continue
+            fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+            raw = fn.get("arguments")
+            try:
+                args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+                bad = not isinstance(args, dict)
+            except ValueError:
+                args, bad = {}, True
+            calls.append({"id": str(call.get("id") or f"call_{n}"), "name": str(fn.get("name") or ""),
+                          "args": args if not bad else {}, "bad": bad})
+        return {"text": content if isinstance(content, str) else "", "calls": calls}
+
+
+class OllamaWire(_Wire):
+    """Ollama's own chat endpoint, which is the one that lets us set the context size."""
+
+    label = "Ollama"
+
+    def __init__(self, settings: Settings, model: str):
+        super().__init__(settings, model)
+        self.caps = ollama_caps(settings, model)
+        if self.caps["known"]:
+            self.prompt_mode = not self.caps["tools"]
+            self.send_images = self.send_images and self.caps["vision"]
+
+    def request(self, history: list[dict], tools) -> tuple[str, dict, dict]:
+        messages = []
+        for m in history:
+            role = m["role"]
+            if role == "system":
+                messages.append({"role": "system", "content": self._system(m["text"], tools)})
+            elif role == "user":
+                if m.get("image"):
+                    if self.send_images:
+                        messages.append({"role": "user", "content": m["text"], "images": [m["image"]]})
+                else:
+                    messages.append({"role": "user", "content": m["text"]})
+            elif role == "assistant":
+                if m.get("calls") and not self.prompt_mode:
+                    messages.append({"role": "assistant", "content": m["text"] or "", "tool_calls": [
+                        {"function": {"name": c["name"], "arguments": c["args"]}} for c in m["calls"]]})
+                else:
+                    messages.append({"role": "assistant",
+                                     "content": m["text"] or self._call_text(m.get("calls") or [])})
+            elif role == "tool":
+                if self.prompt_mode:
+                    messages.append({"role": "user", "content": f"Result of {m['name']}:\n{m['text']}"})
+                else:
+                    messages.append({"role": "tool", "content": m["text"], "tool_name": m["name"]})
+        context = int(self.settings["local_context"])
+        if self.caps.get("context"):
+            context = min(context, self.caps["context"])
+        body = {"model": self.model, "messages": messages, "stream": False, "keep_alive": "30m",
+                "options": {"temperature": 0, "num_ctx": context, "num_predict": self.max_tokens}}
+        if tools and not self.prompt_mode:
+            body["tools"] = tools
+        if self.caps["known"] and self.caps["thinking"]:
+            body["think"] = bool(self.settings["local_thinking"])
+        return self.settings["ollama_url"].rstrip("/") + "/api/chat", {}, body
+
+    def read(self, data) -> dict:
+        message = data.get("message") if isinstance(data, dict) else None
+        if not isinstance(message, dict):
+            raise RunError("The local model server sent an answer in a form I can't read.")
+        calls = []
+        raw_calls = message.get("tool_calls")
+        for n, call in enumerate(raw_calls if isinstance(raw_calls, list) else []):
+            fn = call.get("function") if isinstance(call, dict) and isinstance(call.get("function"), dict) else {}
+            raw = fn.get("arguments")
+            try:
+                args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+                bad = not isinstance(args, dict)
+            except ValueError:
+                args, bad = {}, True
+            calls.append({"id": f"call_{n}", "name": str(fn.get("name") or ""),
+                          "args": args if not bad else {}, "bad": bad})
+        content = message.get("content")
+        return {"text": content if isinstance(content, str) else "", "calls": calls}
+
+
+class LocalLoopRunner:
+    """A tool loop for a model on oMLX or Ollama, built for models that slip now and then."""
+
+    MAX_TURNS = 120
+
+    def __init__(self, engine: "Engine"):
+        self.engine = engine
+        self.settings = engine.settings
+
+    def wire(self) -> _Wire:
+        chosen = self.settings["local_model"]
+        if not chosen:
+            raise RunError("Pick a local model in Settings first.")
+        cls = OllamaWire if chosen["source"] == "ollama" else OpenAIWire
+        return cls(self.settings, chosen["id"])
+
+    def _call(self, run: Run, wire: _Wire, history: list[dict], tools):
+        """One request to the model, falling back when the server can't take tools or pictures."""
+        for _ in range(4):
+            url, headers, body = wire.request(history, tools)
+            began = time.time()
+            try:
+                return post_json_cancellable(run, url, body, headers)
+            except HttpError as exc:
+                low = exc.body.lower()
+                if run.audio and not any(m["role"] == "assistant" for m in history):
+                    raise RunError("This model didn't take the audio. Pick a transcribe-first "
+                                   "voice path, or a model that accepts audio.") from None
+                if tools and not wire.prompt_mode and exc.status in (400, 422, 501) and "tool" in low:
+                    wire.prompt_mode = True          # this model takes no tool list: describe the tools instead
+                    continue
+                if (wire.send_images and exc.status in (400, 415, 422)
+                        and any(m.get("image") for m in history)):
+                    wire.send_images = False         # this model can't take pictures: go on with the element list
+                    continue
+                if exc.status in (401, 403):
+                    raise RunError(f"{wire.label} needs its API key in Settings.") from None
+                if exc.status == 404:
+                    raise RunError(f"{wire.label} has no model called {wire.model}. "
+                                   "Pick one from the list in Settings.") from None
+                raise RunError(f"The local model server refused the request ({exc.status}).") from None
+            except (OSError, http.client.HTTPException, ValueError) as exc:
+                if run.stop_event.is_set():
+                    raise Stopped() from None
+                if isinstance(exc, ConnectionRefusedError):
+                    raise RunError(f"{wire.label} isn't running. Start it, or switch to Claude "
+                                   "in Settings.") from None
+                if isinstance(exc, (socket.timeout, TimeoutError)):
+                    raise RunError("The local model took too long to answer.") from None
+                raise RunError(f"The local model server didn't answer ({exc}).") from None
+            finally:
+                run.model_seconds += time.time() - began
+        raise RunError("The local model server kept refusing the request.")
+
+    def title(self, run: Run, command: str) -> str:
+        """The model's own words for a title: 1 plain request that has no tools, on a call of its own."""
+        wire = self.wire()
+        history = [{"role": "system", "text": TITLE_PROMPT}, {"role": "user", "text": command}]
+        url, headers, body = wire.request(history, None)
+        return wire.read(http_json(url, method="POST", body=body, headers=headers, timeout=45.0))["text"]
+
+    def _compact(self, history: list[dict]):
+        """Keep the prompt small: one full screen list, one screenshot, and a cap on the rest."""
+        screens = [m for m in history if m["role"] == "tool" and m.get("screen")]
+        for old in screens[:-1]:
+            kept = old["text"].partition("\n\nThe owner spoke again")[2]      # what the owner said stays, the list goes
+            old["text"] = (old["text"].split("\n", 1)[0] + " (an older screen list was removed)"
+                           + ("\n\nThe owner spoke again" + kept if kept else ""))
+            old["screen"] = False
+        shots = [m for m in history if m.get("image")]
+        for old in shots[:-1]:
+            history.remove(old)
+        budget = max(12_000, int(self.settings["local_context"]) * 3 - 8_000)     # characters, about 3 per token
+        while sum(len(m.get("text") or "") for m in history) > budget:
+            first = next((i for i, m in enumerate(history) if m["role"] == "assistant"), None)
+            last = max((i for i, m in enumerate(history) if m["role"] == "assistant"), default=None)
+            if first is None or first == last:
+                break
+            end = first + 1
+            while end < len(history) and history[end]["role"] != "assistant":
+                end += 1                             # the step's tool results and screenshot go with it
+            del history[first:end]
+            if not any(m.get("trimmed") for m in history):
+                history.insert(first, {"role": "user", "trimmed": True,
+                                       "text": "(Earlier steps were removed to save room. Go on from the latest screen.)"})
+
+    def run(self, run: Run, with_tools: bool = True) -> str:
+        wire = self.wire()
+        if run.audio and isinstance(wire, OllamaWire):
+            raise RunError("Ollama can't take audio in a chat. Pick a model on oMLX that accepts audio, "
+                           "or a transcribe-first voice path.")
+        first = {"role": "user", "text": (self.engine.follow_up_note() if with_tools else "") + run.text}
+        if run.audio:
+            first = {"role": "user", "text": "Do what I say in this recording.",
+                     "audio": base64.b64encode(run.audio).decode("ascii")}
+        history: list[dict] = [{"role": "system", "text": SYSTEM_PROMPT if with_tools else ASK_PROMPT}, first]
+        tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                   "parameters": t["schema"]}} for t in TOOLS] if with_tools else None
+        empty = 0
+        for _ in range(self.MAX_TURNS):
+            if run.stop_event.is_set():
+                raise Stopped()
+            self._compact(history)
+            if with_tools and run.turns == 0:
+                self.engine.hub.set_status("Thinking")       # later on, the line shows the step it is on
+            run.mark("process")
+            reply = wire.read(self._call(run, wire, history, tools))
+            if run.stop_event.is_set():
+                raise Stopped()
+            run.mark("first_output")
+            run.turns += 1
+            calls = reply["calls"] if with_tools else []
+            text = strip_thinking(reply["text"])
+            if with_tools and not calls and text:
+                written, rest = parse_text_calls(text)
+                if written:                          # the model wrote its tool call out as text
+                    run.text_calls += 1
+                    calls = [{"id": f"text_{run.turns}_{n}", "name": c["name"], "args": c["args"], "bad": False}
+                             for n, c in enumerate(written)]
+                    text = ""
+            if not calls:
+                # a tool call nobody could read is not an answer: its markup never reaches the card
+                garbled = with_tools and bool(_CALL_MARKUP_RE.search(text))
+                answer = "" if garbled else clean_answer(text)
+                if with_tools and answer and run.notes:
+                    history.append({"role": "assistant", "text": answer})   # the owner added something just now:
+                    history.append({"role": "user", "text": joined_note(run.take_notes())})   # not finished yet
+                    continue
+                if answer:
+                    return answer
+                empty += 1                           # an empty turn: never keep it in the history
+                if garbled:
+                    run.tool_errors += 1
+                elif empty == 1:
+                    continue
+                if empty > 2:
+                    raise RunError("The local model kept sending tool calls I couldn't read. A stronger model "
+                                   "may manage this command." if garbled
+                                   else "The local model stopped without an answer.")
+                history.append({"role": "user", "text":
+                                "Your last reply looked like a tool call, but it couldn't be read. Call the tool "
+                                "again the usual way, or give your short final answer." if garbled else
+                                "Your last reply was empty. Call a tool, or give your short final answer."})
+                continue
+            empty = 0
+            history.append({"role": "assistant", "text": "", "calls": calls})
+            acted, shot = False, None
+            for call in calls:
+                if call.get("bad"):
+                    result = {"text": "The arguments were not valid JSON. Try again.", "is_error": True}
+                elif acted and call["name"] == "click" and call["args"].get("on"):
+                    result = {"text": "The screen changed after your last step, so this id may point at something "
+                                      "else now. Check the newest screen list and click again.", "is_error": True}
+                else:
+                    result = self.engine.tools.execute(run, call["name"], call["args"])
+                    acted = acted or bool(result.get("acted"))
+                history.append({"role": "tool", "id": call["id"], "name": call["name"] or "tool",
+                                "text": result["text"], "screen": bool(result.get("screen"))})
+                if result.get("image"):
+                    shot = _image_b64(result["image"]) or shot
+            if shot and wire.send_images:
+                history.append({"role": "user", "text": "Screenshot of the screen now.", "image": shot})
+        raise RunError("The command took too many turns, so I stopped it.")
+
+
+# ---------------------------------------------------------------------------
+# Engine: takes a command, picks the runner, publishes the outcome
+# ---------------------------------------------------------------------------
+
+class Busy(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Plain commands that need no model
+# ---------------------------------------------------------------------------
+
+_NUMBER_WORDS = {"once": 1, "one": 1, "twice": 2, "two": 2, "three": 3, "four": 4, "five": 5}
+_QUICK_KEYS = {"enter": "return", "return": "return", "escape": "escape", "esc": "escape", "tab": "tab",
+               "space": "space", "spacebar": "space", "delete": "delete", "backspace": "delete",
+               "up": "up", "down": "down", "left": "left", "right": "right", "up arrow": "up",
+               "down arrow": "down", "left arrow": "left", "right arrow": "right",
+               "page up": "pageup", "page down": "pagedown", "home": "home", "end": "end"}
+_QUICK_HOTKEYS = {
+    "undo": "cmd,z", "undo that": "cmd,z", "redo": "cmd,shift,z", "redo that": "cmd,shift,z",
+    "copy": "cmd,c", "copy that": "cmd,c", "copy it": "cmd,c", "paste": "cmd,v", "paste it": "cmd,v",
+    "paste that": "cmd,v", "cut": "cmd,x", "cut that": "cmd,x", "select all": "cmd,a",
+    "save": "cmd,s", "save it": "cmd,s", "save this": "cmd,s",
+    "new tab": "cmd,t", "open a new tab": "cmd,t", "new window": "cmd,n", "open a new window": "cmd,n",
+    "close tab": "cmd,w", "close this tab": "cmd,w", "close the tab": "cmd,w",
+    "close window": "cmd,w", "close this window": "cmd,w", "close the window": "cmd,w",
+    "find": "cmd,f", "go back": "cmd,[", "back": "cmd,[", "go forward": "cmd,]", "forward": "cmd,]",
+    "reload": "cmd,r", "refresh": "cmd,r", "reload the page": "cmd,r", "refresh the page": "cmd,r",
+    "zoom in": "cmd,=", "zoom out": "cmd,-", "next tab": "ctrl,tab", "previous tab": "ctrl,shift,tab",
+    "minimize": "cmd,m", "minimize the window": "cmd,m", "minimize this window": "cmd,m",
+    "scroll to the top": "cmd,up", "scroll to the bottom": "cmd,down",
+}
+_NOT_AN_APP = {"and", "then", "my", "a", "an", "the", "file", "folder", "page", "tab", "link", "website",
+               "site", "new", "this", "that", "it", "to", "in", "on", "with", "for", "from", "of",
+               "latest", "last", "first", "next", "up", "about"}
+_POLITE_RE = re.compile(r"^(?:(?:hey|ok|okay)[, ]+)?(?:(?:" + "|".join(map(re.escape, SPOKEN_NAMES))
+                        + r")[,.!]? +)?(?:please +|can you +|could you +|would you +)*",
+                        re.I)
+_KEY_ALT = "|".join(sorted((re.escape(k) for k in _QUICK_KEYS), key=len, reverse=True))
+_COUNT_ALT = r"(\d+|" + "|".join(k for k in _NUMBER_WORDS if k not in ("once", "twice")) + r") times?|once|twice"
+
+
+def _count(text: str | None) -> int:
+    if not text:
+        return 1
+    word = text.split()[0]
+    return max(1, min(int(word) if word.isdigit() else _NUMBER_WORDS.get(word, 1), 20))
+
+
+def _tidy_command(text: str) -> str:
+    """A spoken command without the wake word, the pleases and the full stop speech to text adds."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    clean = _POLITE_RE.sub("", clean)
+    clean = re.sub(r"(?i)(?:,? please| for me)[.!?]*$", "", clean).strip()
+    return clean
+
+
+def shown_command(text: str) -> str:
+    """A command as the records keep it. What a plain "type ..." command typed is left out, only its length kept."""
+    typed = re.match(r"(?i)^(type|write)(?: in| out)? (.+)$", _tidy_command(text))
+    if typed:
+        if re.fullmatch(r"\(\d+ characters\)", typed.group(2)):
+            return _tidy_command(text)[:200]         # already in this form: leave it be
+        return f"{typed.group(1).lower()} ({len(typed.group(2))} characters)"
+    return (text or "")[:200]
+
+
+def parse_quick(text: str) -> dict | None:
+    """A plan for a command plain enough to run at once: {"steps": [(tool, args)]} or {"click": name}.
+    With "own", they may mean this app's own window instead, the one with that word in its title.
+
+    Anything with more than one part, or anything this doesn't know for sure, returns None and
+    goes to the model. Every step still passes the same gate as a step a model asks for.
+    """
+    clean = _tidy_command(text)
+    if not clean or len(clean) > 300:
+        return None
+    typed = re.match(r"(?i)^(?:type|write)(?: in| out)? (.+)$", clean)
+    if typed:
+        body = typed.group(1)
+        enter = re.search(r"(?i)(?:,? and| then|,)? (?:press|hit) (?:enter|return)[.!]?$", body)
+        if enter:
+            body = body[:enter.start()]
+        if re.search(r"(?i)\b(?:and then|then)\b", body) or not body.strip():
+            return None
+        if body.endswith(".") and not body.endswith(".."):
+            body = body[:-1]                    # the full stop that speech to text puts on everything
+        return {"look_first": True, "steps": [("type_text", {"text": body, "press_return": bool(enter)})]}
+    low = clean.lower().rstrip(".!?").strip()
+    if not low:
+        return None
+    if low in _QUICK_HOTKEYS:
+        steps = [("hotkey", {"keys": _QUICK_HOTKEYS[low]})]
+        return {"own": "", "steps": steps} if re.fullmatch(r"close(?: this| the)? window", low) else {"steps": steps}
+    m = re.fullmatch(rf"(?:press|hit|tap)(?: the)? ({_KEY_ALT})(?: key)?(?: ({_COUNT_ALT}))?", low)
+    if m:
+        key = _QUICK_KEYS[m.group(1)]
+        return {"look_first": key == "return",
+                "steps": [("press", {"key": key, "count": _count(m.group(2))})]}
+    m = re.fullmatch(rf"scroll (up|down|left|right)(?: (a little|a bit|a lot|more|{_COUNT_ALT}))?", low)
+    if m:
+        how = m.group(2) or ""
+        if how in ("a little", "a bit"):
+            return {"steps": [("scroll", {"direction": m.group(1), "amount": 2})]}
+        if how == "a lot":
+            return {"steps": [("scroll", {"direction": m.group(1), "amount": 15})]}
+        times = min(_count(how) if how and how != "more" else 1, 5)
+        return {"steps": [("scroll", {"direction": m.group(1), "amount": 5})] * times}
+    m = re.fullmatch(r"close(?: the| my)? (system )?(?:settings|preferences)(?: app)?(?: window)?", low)
+    if m:
+        steps = [("close_window", {"app": "System Settings"})]
+        return {"steps": steps} if m.group(1) else {"own": "settings", "steps": steps}
+    m = re.fullmatch(r"close(?: the| my)? ([\w.+'&-]+(?: [\w.+'&-]+){0,2}?)(?: app)? window", low)
+    if m:
+        return None if set(m.group(1).split()) & _NOT_AN_APP else {"steps": [("close_window", {"app": m.group(1)})]}
+    m = re.fullmatch(r"(?:open|launch|start|switch to|bring up)(?: the)? (.+?)(?: app)?", low)
+    if m:
+        words = m.group(1).split()
+        if len(words) <= 3 and not set(words) & _NOT_AN_APP and all(re.fullmatch(r"[\w.+'&-]+", w) for w in words):
+            spoken = clean.rstrip(".!?")[-len(m.group(0)):][m.start(1):m.end(1)]
+            name = spoken.title() if spoken == spoken.lower() else spoken
+            return {"steps": [("open_app", {"name": name})]}
+        return None
+    m = re.fullmatch(r"(?:click|tap|select|choose|press|hit)(?: on)?(?: the)? (.+?)"
+                     r"(?: (?:button|link|tab|checkbox|icon|menu item|item|option))?", low)
+    if m:
+        name = m.group(1)
+        if len(name.split()) <= 5 and not re.search(r"\b(?:and|then)\b", name):
+            return {"click": name}
+    return None
+
+
+def match_label(labels: dict[str, str], said: str) -> str | None:
+    """The id of the one element the owner named, or None when none or several fit."""
+    want = " ".join(re.findall(r"[a-z0-9]+", (said or "").lower()))
+    if not want:
+        return None
+    names = {eid: " ".join(re.findall(r"[a-z0-9]+", (label or "").lower())) for eid, label in labels.items()}
+    for test in (lambda n: n == want, lambda n: n.startswith(want + " "),
+                 lambda n: re.search(r"(?:^| )" + re.escape(want) + r"(?: |$)", n) is not None):
+        hits = [eid for eid, n in names.items() if n and test(n)]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            return None
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Saved commands, speech out and speech in
+# ---------------------------------------------------------------------------
+
+class Saved:
+    """Commands the owner saved by name, kept in saved.json, to do again without a model."""
+
+    def __init__(self):
+        self.path = home_dir() / "saved.json"
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def key(name: str) -> str:
+        return " ".join(re.findall(r"[a-z0-9]+", (name or "").lower()))
+
+    def all(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def get(self, name: str) -> dict | None:
+        return self.all().get(self.key(name))
+
+    def put(self, name: str, said: str, steps: list[dict]):
+        with self.lock:
+            data = self.all()
+            data[self.key(name)] = {"name": name.strip(), "said": said[:200], "steps": steps,
+                                    "saved": time.strftime("%Y-%m-%d %H:%M")}
+            _write_private(self.path, json.dumps(data, indent=2) + "\n")
+
+    def drop(self, name: str) -> bool:
+        with self.lock:
+            data = self.all()
+            if self.key(name) not in data:
+                return False
+            del data[self.key(name)]
+            _write_private(self.path, json.dumps(data, indent=2) + "\n")
+            return True
+
+    def public(self) -> list[dict]:
+        return [{"name": v.get("name", k), "said": shown_command(v.get("said", "")), "steps": len(v.get("steps") or []),
+                 "saved": v.get("saved", "")} for k, v in sorted(self.all().items())]
+
+
+class Speaker:
+    """Reads a card aloud with the Mac's own `say`. Nothing is sent anywhere."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.lock = threading.Lock()
+        self.proc: subprocess.Popen | None = None
+
+    def hush(self):
+        with self.lock:
+            proc, self.proc = self.proc, None
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+    def say(self, text: str):
+        self.hush()
+        try:
+            proc = subprocess.Popen([find_tool(self.settings["say_bin"])], stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            return
+        with self.lock:
+            self.proc = proc
+
+        def feed():
+            try:
+                with proc.stdin:
+                    proc.stdin.write(text[:400])
+            except OSError:
+                pass
+            proc.wait()
+        threading.Thread(target=feed, daemon=True).start()
+
+
+def multipart(fields: dict[str, str], file_field: str, filename: str, data: bytes, mime: str) -> tuple[bytes, str]:
+    boundary = "lurch" + uuid.uuid4().hex
+    parts = []
+    for name, value in fields.items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
+                 f"Content-Type: {mime}\r\n\r\n".encode() + data + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def is_wav(data: bytes) -> bool:
+    return len(data) > 44 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+
+
+def wav_format(data: bytes) -> tuple[int, int, int, int] | None:
+    """(format tag, channels, sample rate, bits per sample) from a WAV's fmt chunk, or None if there is none."""
+    at = 12
+    while at + 8 <= len(data):
+        name, size = data[at:at + 4], int.from_bytes(data[at + 4:at + 8], "little")
+        if name == b"fmt " and size >= 16 and at + 8 + 16 <= len(data):
+            f = data[at + 8:at + 24]
+            return (int.from_bytes(f[0:2], "little"), int.from_bytes(f[2:4], "little"),
+                    int.from_bytes(f[4:8], "little"), int.from_bytes(f[14:16], "little"))
+        at += 8 + size + (size & 1)
+    return None
+
+
+# named when Handy can't be asked: the English model it recommended on 2026-12-20
+SUGGESTED_SPEECH_MODEL = {"name": "Parakeet Unified English 0.6B", "size_mb": 697}
+
+
+class HandyModels:
+    """Handy's speech models, as `handy --list-models --json` gives them, read at most every 30 seconds."""
+
+    KEEP = 30.0
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.lock = threading.Lock()
+        self.kept: tuple[str, float, list[dict]] | None = None
+
+    def listing(self) -> tuple[bool, list[dict] | None, str]:
+        """(Handy is installed, its models or None, what went wrong or "")."""
+        program = find_tool(self.settings["handy_bin"])
+        if not shutil.which(program):
+            return False, None, "Handy isn't installed on this Mac."
+        with self.lock:
+            if self.kept and self.kept[0] == program and time.time() - self.kept[1] < self.KEEP:
+                return True, self.kept[2], ""
+            try:
+                proc = subprocess.run([program, "--list-models", "--json"], capture_output=True, text=True, timeout=20)
+                data = json.loads(proc.stdout) if proc.returncode == 0 else None
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                data = None
+            if not isinstance(data, list):
+                return True, None, "Handy didn't answer with its list of speech models."
+            models = []
+            for item in data:
+                if not (isinstance(item, dict) and isinstance(item.get("id"), str) and is_speech_id(item["id"])):
+                    continue
+                models.append({"id": item["id"], "name": str(item.get("name") or item["id"]),
+                               "size_mb": item.get("size_mb"), "downloaded": item.get("is_downloaded") is True,
+                               "recommended": item.get("is_recommended") is True,
+                               "accuracy_score": item.get("accuracy_score"), "speed_score": item.get("speed_score"),
+                               "languages": item.get("supported_languages") or []})
+            models.sort(key=lambda m: (not m["downloaded"], not m["recommended"], m["name"].lower()))
+            self.kept = (program, time.time(), models)
+            return True, models, ""
+
+    def problem(self, model_id: str) -> str:
+        """Why this model can't be used, or "" when Handy has it downloaded."""
+        if not is_speech_id(model_id):
+            return "That isn't the id of a Handy model."
+        _, models, wrong = self.listing()
+        if models is None:
+            return wrong
+        found = next((m for m in models if m["id"] == model_id), None)
+        if not found:
+            return "Handy doesn't list a speech model with that id."
+        if not found["downloaded"]:
+            return f"{found['name']} isn't downloaded. Download it in Handy, under Settings, then Models."
+        return ""
+
+    def _now(self, models: list[dict] | None) -> str:
+        """1 sentence: what turns speech into words right now."""
+        chosen, command = self.settings["speech_model"], self.settings["transcribe_cmd"]
+        if chosen:
+            found = next((m for m in models or [] if m["id"] == chosen and m["downloaded"]), None)
+            if found:
+                return f"Handy's {found['name']} model turns your speech into words, on this Mac."
+            return "Nothing turns speech into words right now, because Handy can't use the model that was picked."
+        if command:
+            return f"A command in settings.json turns your speech into words. It runs {command[0].split('/')[-1]}."
+        if self.settings["transcribe_model"]:
+            url = self.settings["transcribe_url"] or self.settings["ollama_url"]
+            return f"A speech server at {url} turns your speech into words, with {self.settings['transcribe_model']}."
+        return "Nothing turns speech into words yet."
+
+    def public(self) -> dict:
+        installed, models, wrong = self.listing()
+        install = None
+        if not any(m["downloaded"] for m in models or []):
+            picks = [m for m in models or [] if m["recommended"]]
+            picks.sort(key=lambda m: (m["languages"] != ["en"], "en" not in m["languages"]))
+            install = {"name": picks[0]["name"], "size_mb": picks[0]["size_mb"]} if picks else SUGGESTED_SPEECH_MODEL
+        return {"installed": installed, "chosen": self.settings["speech_model"], "now": self._now(models),
+                "install": install, "problem": wrong,
+                "models": [{k: v for k, v in m.items() if k != "languages"} for m in models or []]}
+
+
+def heard_words(out: str) -> str:
+    """The words a speech to text command printed. Handy's --json gives {"text": ...}; its plain output has a
+    'model=...' line and then 'text: ...'; any other command just prints the words."""
+    stripped = out.strip()
+    if stripped.startswith("{"):
+        try:
+            data = json.loads(stripped)
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("text"), str):
+            return " ".join(data["text"].split())
+    lines = stripped.splitlines()
+    if any(line.startswith("model=") for line in lines):
+        lines = [line[5:] for line in lines if line.startswith("text:")]
+    return " ".join(" ".join(lines).split())
+
+
+class Engine:
+    def __init__(self, settings: Settings | None = None, backend: Backend | None = None,
+                 port: int = DEFAULT_PORT, dry_run: bool = False, app_key: str = ""):
+        self.app_key = app_key                        # set when the desktop app started this server
+        self.settings = settings or Settings()
+        self.hub = Hub(self.settings)
+        self.port = port
+        self.base_url = f"http://127.0.0.1:{port}"
+        self.token = load_token()
+        if backend is None:
+            backend = DryRunBackend() if dry_run else PeekabooBackend(self.settings, home_dir() / "shots")
+        self.backend = backend
+        self.hub.backend_name = backend.name
+        self.tools = ScreenTools(self.hub, backend)
+        self.tools.show, self.tools.unshow = self._show, self._unshow
+        self.handy_armed_until = 0.0
+        self.quit_event = threading.Event()
+        self.saved = Saved()
+        self.speech = HandyModels(self.settings)
+        self.speaker = Speaker(self.settings)
+        self.hub.on_card = self._read_aloud
+        self.last_exchange: dict | None = None        # the last command and its answer, for a follow-up
+        self.last_steps: dict | None = None           # the last command's steps, ready to be saved by name
+        self.mcp_idle = 120.0                         # seconds of quiet before an outside agent's turn ends
+        self.mcp_held = ""                            # "stopped" or "ended": no outside agent until the owner says so
+        self.last_via = ""                            # how the last command came in
+        self.ahead: Ahead | None = None               # the next `claude` program, started before its words arrive
+        self.ahead_lock = threading.Lock()
+
+    def _read_aloud(self, card: "Card"):
+        mode = self.settings["speak"]
+        if mode == "off" or (mode == "needs" and card.kind not in ("question", "confirm")):
+            return
+        text = card.text
+        if card.kind == "confirm":
+            text += " Click Go to confirm." if card.strict or not self.settings["voice_confirm"] \
+                else " Say go, or cancel."
+        self.speaker.say(text)
+
+    def follow_up_note(self) -> str:
+        """One line about the command just before this one, so "now make it bold" makes sense."""
+        last, minutes = self.last_exchange, self.settings["follow_up_minutes"]
+        if not last or not minutes or time.time() - last["at"] > minutes * 60:
+            return ""
+        return (f'(Just before this, the owner said: "{last["said"][:200]}" and you answered: '
+                f'"{last["answer"][:300]}")\n\n')
+
+    # -- which model answers
+    def source_label(self) -> str:
+        if self.settings["source"] == "claude":
+            return "Claude" + (f" ({self.settings['claude_model']})" if self.settings["claude_model"] else "")
+        chosen = self.settings["local_model"]
+        if not chosen:
+            return "Local model (none picked)"
+        return f"{chosen['id']} on {'Ollama' if chosen['source'] == 'ollama' else 'oMLX'}"
+
+    def _runner(self):
+        if self.settings["source"] == "claude" or self.settings["local_runner"] == "claude-code":
+            return ClaudeCodeRunner(self)
+        return LocalLoopRunner(self)
+
+    # -- the next `claude` program, started while the owner is still speaking
+    def start_ahead(self):
+        """Have 1 `claude` program up and waiting while the microphone is open, so no command waits for it."""
+        if self.settings["source"] != "claude" or not self.hub.listening or self.quit_event.is_set():
+            return
+        runner = ClaudeCodeRunner(self)
+        with self.ahead_lock:
+            if self.ahead and self.ahead.fits(runner):
+                return
+            old, self.ahead = self.ahead, None
+            try:
+                self.ahead = Ahead(runner)
+            except OSError:                           # not installed, for one: the command itself says so
+                pass
+            mine = self.ahead
+        if old:
+            old.end()
+        if mine:
+            threading.Thread(target=self._watch_ahead, args=(mine,), daemon=True, name="ahead").start()
+
+    def _watch_ahead(self, mine: Ahead):
+        """End the waiting program once the microphone closes, however it closes."""
+        while self.ahead is mine:
+            if self.quit_event.wait(1.0) or not self.hub.state()["listening"]:
+                self.drop_ahead(mine)
+                return
+
+    def drop_ahead(self, only: Ahead | None = None):
+        with self.ahead_lock:
+            gone = self.ahead if only in (None, self.ahead) else None
+            if gone:
+                self.ahead = None
+        if gone:
+            gone.end()
+
+    def take_ahead(self, runner: ClaudeCodeRunner) -> Ahead | None:
+        """The waiting program, for the run that starts now. One started with other settings is thrown away."""
+        with self.ahead_lock:
+            taken, self.ahead = self.ahead, None
+        if taken and not taken.fits(runner):
+            taken.end()
+            return None
+        return taken
+
+    # -- commands
+    @staticmethod
+    def _spoken(text: str) -> str:
+        """A short spoken reply, lowered and stripped of punctuation, for matching "go" or "stop"."""
+        words = re.sub(r"[^a-z' ]+", " ", (text or "").lower().replace("\u2019", "'")).split()
+        while words and words[0] in (*NAME_WORDS, "hey", "ok", "okay", "please") and len(words) > 1:
+            words.pop(0)
+        while words and words[-1] in (*NAME_WORDS, "please", "now") and len(words) > 1:
+            words.pop()
+        return " ".join(words)
+
+    def start(self, text: str, via: str = "typed", audio: bytes | None = None, here: bool | None = None,
+              speech_seconds: float | None = None) -> dict:
+        """Start a command. `here` says it was given in this app's own window (or terminal), which is
+        then the app in front; left out, it is true for the page's text box, its mic and the terminal.
+        `speech_seconds` is what turning the recording into these words took, for the record."""
+        text = (text or "").strip()
+        if not text and not audio:
+            raise ValueError("The command is empty.")
+        said = self._spoken(text) if not audio else ""
+        stop_it = False
+        if self.mcp_held and said in SPOKEN_RESUME:
+            self.mcp_held = ""                       # the owner lets the outside agent carry on
+            return {"resumed": True}
+        yielded = None
+        with self.hub.cond:
+            current = self.hub.run
+            if (current and current.state == "running" and current.via == "mcp" and current.in_tool == 0
+                    and not is_stop_phrase(said)):
+                yielded = current                    # an idle outside agent gives way to the owner's own command
+        if yielded:
+            self._finish(yielded, "done")
+        with self.hub.cond:
+            current = self.hub.run
+            if current and current.state == "running":
+                confirm = self.hub.waiting_confirm(current)
+                question = current.question
+                if confirm and self.settings["voice_confirm"] and said in SPOKEN_GO + SPOKEN_NO:
+                    if confirm.strict and said in SPOKEN_GO:
+                        self.hub.status = "This one needs a click on Go"     # paying and deleting take a click
+                        self.hub._bump()
+                        return {"needs_click": confirm.id, "run_id": current.id}
+                    confirm.reply = "go" if said in SPOKEN_GO else "cancel"     # a spoken yes or no
+                    confirm.open = False
+                    self.hub._bump()
+                    return {"answered": confirm.id, "run_id": current.id, "reply": confirm.reply}
+                if is_stop_phrase(said):
+                    stop_it = True
+                elif question and question.reply is None and text:
+                    question.reply = text
+                    question.open = False
+                    self.hub._bump()
+                    return {"answered": question.id, "run_id": current.id}
+                elif via == "mic" and text and current.via != "mcp" and not confirm:
+                    heard = current.add_note(text)       # a sentence spoken while it works joins that run
+                    self.hub.heard_something()
+                    self.hub._bump()
+                    return {"joined": heard, "run_id": current.id}
+                else:
+                    raise Busy()
+            elif is_stop_phrase(said):
+                self.hub.set_listening(False)        # "stop" with nothing running ends the listening
+                return {"stopped": False}            # nothing is running, and "stop" is not a command
+        if stop_it:
+            if via == "mic" or self.hub.listening:
+                self.hub.set_listening(False)            # "you can stop" ends the run and the listening
+            return {"stopped": self.stop()}
+        self.mcp_held = ""                           # a new command of the owner's own ends any hold
+        self.speaker.hush()
+        needs_model = audio is not None or self._special_kind(text) is None
+        if needs_model and self.settings["source"] == "local" and not self.settings["local_model"]:
+            listing = list_local_models(self.settings)
+            only = only_local_model(listing)
+            if only:
+                self.settings.update({"local_model": only})      # one model is being served, so use it
+            else:
+                none_running = not any(g["running"] for g in listing["groups"])
+                message = ("Neither oMLX nor Ollama is running. Start one, or switch to Claude in Settings."
+                           if none_running else "Pick a local model in Settings first.")
+                self.hub.add_card("error", message)
+                return {"error": "no local model"}
+        with self.hub.cond:
+            current = self.hub.run
+            if current and current.state == "running":
+                raise Busy()
+            run = Run(text or "(spoken command)", via, self.source_label(), self.settings)
+            run.audio = audio
+            run.speech_seconds = speech_seconds
+            run.from_here = (via in ("typed", "mic", "terminal")) if here is None else bool(here)
+            chosen = self.settings["local_model"] or {}
+            local = self.settings["source"] == "local"
+            run.record = {"voice_path": self.settings["voice_path"],
+                          "source": self.settings["source"],
+                          "model": (f"{chosen.get('source')}:{chosen.get('id')}" if local
+                                    else "claude:" + (self.settings["claude_model"] or "default")),
+                          "runner": ("loop" if local and self.settings["local_runner"] == "loop" else "claude-code"),
+                          "backend": self.backend.name}
+            self.hub.run = run
+            self.hub.status = "Starting"
+            self.hub.heard_something()
+            self.hub._bump()
+        threading.Thread(target=self._work, args=(run,), daemon=True, name=f"run-{run.id}").start()
+        return {"run_id": run.id}
+
+    # -- a command given to this app's own window is meant for the app behind it
+    def _leave_home(self, run: Run):
+        """The owner spoke or typed into this app's own window, so that window is in front.
+        Go back to the app they were in before, so the command lands there."""
+        if not run.from_here:
+            return
+        if getattr(self.backend, "pretend", False) and not getattr(self.backend, "behind", None):
+            return                                   # a practice screen has no window of its own to leave
+        low = _tidy_command(run.text).lower().rstrip(".!?").strip()
+        if not run.audio and self._special_kind(run.text) == "saved" and not self._saved_named(low):
+            return                                   # saving, listing and forgetting touch no other app
+        home = self.backend.front_app()
+        if run.via == "terminal":
+            run.home_app = home                      # a Go is typed there: off limits to the model, always
+        if not self.settings["step_aside"]:
+            return
+        if self.app_key and _norm_app(home) not in {_norm_app(name) for name in OWN_NAMES}:
+            return                                   # the bubble floats over the app that is in front: stay in it
+        run.home_app = home
+        if home:
+            self.backend.step_aside()
+
+    def _show(self, run: Run):
+        """Bring this app's own window back to the front, so the owner sees what it has to say."""
+        if run.home_app and not same_app(self.backend.front_app(), run.home_app):
+            run.away = True
+            try:
+                self.backend.activate(run.home_app)
+            except ToolError:
+                pass
+
+    def _unshow(self, run: Run, app: str | None = None):
+        """After the owner answered a card: back to the app the work is in."""
+        if run.home_app and run.away:
+            run.away = False
+            if app and not same_app(app, run.home_app):
+                try:
+                    self.backend.activate(app)       # by name: surer than going back one app
+                    return
+                except ToolError:
+                    pass
+            self.backend.step_aside()
+
+    def _special_kind(self, text: str) -> str | None:
+        """Whether a command is one the app handles itself, with no model: "saved" or "quick"."""
+        low = _tidy_command(text).lower().rstrip(".!?").strip()
+        if re.fullmatch(r"(?:save|remember) (?:that|this|it) as .+", low) \
+                or re.fullmatch(r"(?:list|show)(?: me)?(?: my)? saved commands|what (?:saved )?commands (?:do i have|have i saved)", low) \
+                or re.fullmatch(r"(?:forget|delete|remove)(?: the| my)? saved command .+", low):
+            return "saved"
+        if self._saved_named(low):
+            return "saved"
+        if self.settings["quick_commands"] and parse_quick(text):
+            return "quick"
+        return None
+
+    def _saved_named(self, low: str) -> dict | None:
+        """The saved command this text asks for: its bare name, or "run <name>"."""
+        m = re.fullmatch(r"(?:run|do|play)(?: the| my)?(?: saved command)? (.+)", low)
+        return self.saved.get(m.group(1)) if m else self.saved.get(low)
+
+    def _special(self, run: Run) -> str | None:
+        """Handle a saved or plain command. Returns the card's words ("" for none), or None for the model."""
+        if run.audio:
+            return None
+        low = _tidy_command(run.text).lower().rstrip(".!?").strip()
+        m = re.fullmatch(r"(?:save|remember) (?:that|this|it) as (.+)", low)
+        if m:
+            name = m.group(1).strip()
+            run.record.update(runner="saved", model="none")
+            if not self.last_steps:
+                return "There's nothing to save yet. Do it once first, then say: save that as, and a name."
+            if not Saved.key(name) or len(name) > 40:
+                return "That name won't work. Use a few plain words."
+            self.saved.put(name, self.last_steps["said"], self.last_steps["steps"])
+            return f'Saved as "{name}". Say "run {name}" to do it again.'
+        if re.fullmatch(r"(?:list|show)(?: me)?(?: my)? saved commands|what (?:saved )?commands (?:do i have|have i saved)", low):
+            run.record.update(runner="saved", model="none")
+            names = [item["name"] for item in self.saved.public()]
+            return ("Saved commands: " + ", ".join(names) + ".") if names else "No saved commands yet."
+        m = re.fullmatch(r"(?:forget|delete|remove)(?: the| my)? saved command (.+)", low)
+        if m:
+            run.record.update(runner="saved", model="none")
+            name = m.group(1).strip()
+            return f'Forgot "{name}".' if self.saved.drop(name) else f'There is no saved command called "{name}".'
+        saved = self._saved_named(low)
+        if saved:
+            run.record.update(runner="saved", model="none")
+            return self._replay(run, saved)
+        plan = parse_quick(run.text) if self.settings["quick_commands"] else None
+        if plan and self._quick(run, plan):
+            run.record.update(runner="quick", model="none")
+            return ""
+        run.last_call, run.repeats, run.error_streak = None, 0, 0
+        return None
+
+    def _means_own(self, run: Run, word: str) -> bool:
+        """Whether the owner means this app's own window: its front one has that word in its title, and it was in
+        front when the command was given, or System Settings, the other window they can mean, isn't open."""
+        try:
+            apps = self.backend.open_apps()
+            windows = self.backend.windows(apps[OWN_NAME]) if OWN_NAME in apps else []
+        except ToolError:
+            return False
+        if not windows or word not in windows[0]["title"].lower():
+            return False
+        front = _norm_app(run.home_app or self.backend.front_app())
+        return front in {_norm_app(name) for name in OWN_NAMES} or (bool(word) and "System Settings" not in apps)
+
+    def _quick(self, run: Run, plan: dict) -> bool:
+        """Run a plain command at once. False means it didn't fit after all, and the model takes it."""
+        run.quick = True
+        try:
+            if plan.get("look_first") or plan.get("click"):
+                if self.tools.execute(run, "see", {})["is_error"]:
+                    return False
+            steps = list(plan.get("steps") or [])
+            if "own" in plan and self._means_own(run, plan["own"]):
+                steps = [("close_window", {"app": OWN_NAME})]
+            if plan.get("click"):
+                eid = match_label(run.labels, plan["click"])
+                if not eid:
+                    return False                     # no such name, or several: a model can tell them apart
+                steps = [("click", {"on": eid, "label": run.labels[eid]})]
+            acted = False
+            for tool, args in steps:
+                result = self.tools.execute(run, tool, dict(args))
+                if result["is_error"]:
+                    if acted or result.get("acted"):  # some of it ran, or may have: say so rather than start over
+                        raise RunError(result["text"][:300])
+                    return False
+                if not result.get("acted"):
+                    break                            # the owner said no
+                acted = True
+            return True
+        finally:
+            run.quick = False
+
+    def _replay(self, run: Run, saved: dict) -> str:
+        """Do a saved command again, step by step, finding each button by its name."""
+        name = saved.get("name") or "the saved command"
+        steps = saved.get("steps") or []
+        run.quick = True
+        try:
+            for number, step in enumerate(steps, 1):
+                args = dict(step.get("args") or {})
+                tool = str(step.get("tool") or "")
+                if tool == "click" and step.get("label"):
+                    eid = None
+                    for attempt in range(4):         # a page may still be loading
+                        if self.tools.execute(run, "see", {})["is_error"]:
+                            break
+                        run.last_call = None         # these looks are ours, not a model going in circles
+                        eid = match_label(run.labels, step["label"])
+                        if eid:
+                            break
+                        ScreenTools._pause(run, 0.75 if getattr(self.backend, "settle", 0) else 0.0)
+                    if not eid:
+                        raise RunError(f'Step {number} of "{name}" didn\'t work: I can\'t find '
+                                       f'"{step["label"]}" on the screen.')
+                    args.update(on=eid, label=run.labels[eid])
+                if tool == "type_text" and run.focus not in ("field", "search"):
+                    self.tools.execute(run, "see", {})   # so a password field on the screen is known about
+                run.last_call = None
+                result = self.tools.execute(run, tool, args)
+                if result["is_error"]:
+                    raise RunError(f'Step {number} of "{name}" didn\'t work: {result["text"][:200]}')
+                if not result.get("acted"):
+                    return f'Stopped "{name}" at step {number} of {len(steps)}, as you said no.'
+                ScreenTools._pause(run, getattr(self.backend, "settle", 0.0))
+            return ""
+        finally:
+            run.quick = False
+
+    def _work(self, run: Run):
+        outcome, card = "done", None
+        try:
+            self._leave_home(run)
+            answer = self._special(run)               # a saved or plain command needs no model
+            if answer is None:
+                if not run.audio:
+                    threading.Thread(target=self._write_title, args=(run,), daemon=True, name=f"title-{run.id}").start()
+                answer = self._runner().run(run)
+            if answer:
+                card = ("answer", answer)
+        except Stopped:
+            outcome = "stopped"
+        except (RunError, GiveUp) as exc:
+            outcome, card = "error", ("error", str(exc))
+        except Exception as exc:                      # never leave a run hanging on a bug
+            outcome, card = "error", ("error", f"Something broke inside {APP_NAME}: {exc}")
+        if run.failure:
+            outcome, card = "error", ("error", run.failure)
+        elif run.stop_event.is_set():
+            outcome, card = "stopped", None
+        self._finish(run, outcome, card)
+
+    def _write_title(self, run: Run):
+        """Ask the model for a name for the task, once its first step is on the screen.
+
+        The pill reads "Working" until this arrives. It waits for the first step so that its request never
+        competes with the one that starts the work, and it sends the command the way the records keep it
+        (what a "type ..." command typed is left out). A reply that isn't a plain title of at most 5 words
+        leaves the pill as it is: the cut-off command is never shown instead.
+        """
+        while not (run.looks or run.actions):
+            if run.finished or run.stop_event.is_set():
+                return
+            time.sleep(0.05)
+        try:
+            reply = self._runner().title(run, shown_command(run.text))
+        except Exception:                             # a title is never worth a failed run
+            return
+        title = clean_title(reply, typed_text(run.text))
+        if title and not run.finished:
+            run.model_title = title
+            with self.hub.cond:
+                self.hub._bump()
+
+    def _finish(self, run: Run, outcome: str, card: tuple[str, str] | None = None):
+        """End a run once, whoever gets here first: the worker, Stop, or a give-up."""
+        with self.hub.cond:
+            if run.finished:
+                return
+            run.finished = True
+            run.stop_event.set()                      # from here on, nothing this run asked for may still act
+            self.hub.close_waiting(run)
+        self.last_via = run.via
+        self.hub.heard_something()
+        if outcome == "done" and run.record.get("runner") not in ("saved", None):
+            if run.steps:
+                self.last_steps = {"said": shown_command(run.text), "steps": list(run.steps)}
+            if card and card[0] == "answer":
+                self.last_exchange = {"said": run.text, "answer": card[1], "at": time.time()}
+        try:
+            if card:
+                try:
+                    self._show(run)
+                except Exception:                     # a window that won't come forward must not hang the run
+                    pass
+                self.hub.add_card(card[0], card[1], run.id)   # first the card, then "over": never one without the other
+        finally:
+            # the run's line is written under the lock that ends the run: whoever sees the run as over can read its
+            # line, and a sentence that joined at the last moment is counted in it
+            with self.hub.cond:
+                try:
+                    self._record(run, outcome, card[1] if card and card[0] == "error" else "")
+                finally:
+                    run.state = outcome
+                    if self.hub.run is run:
+                        self.hub.status = ""
+                    self.hub._bump()
+            if self.hub.listening:                    # the microphone is still open: be ready for the next sentence
+                threading.Thread(target=self.start_ahead, daemon=True).start()
+
+    def _record(self, run: Run, outcome: str, error: str):
+        """One line per command in runs.jsonl, so models and voice paths can be compared later."""
+        if not run.record:
+            return
+        total = time.time() - run.started
+        line = {"time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run.started)), "run": run.id,
+                "via": run.via, **run.record, "outcome": outcome,
+                "seconds": round(max(0.0, total - run.waited), 1), "model_seconds": round(run.model_seconds, 1),
+                "turns": run.turns, "actions": run.actions, "looks": run.looks, "asks": run.asks,
+                "tool_errors": run.tool_errors, "text_calls": run.text_calls,
+                "joined": run.joined, "missed": max(0, run.heard - run.joined),
+                "speech_seconds": None if run.speech_seconds is None else round(run.speech_seconds, 2),
+                "stages": {**run.stages, "total": round(total, 2)}, "tool_seconds": run.tool_times,
+                "command": shown_command(run.text), "error": error[:200]}
+        try:
+            with open(home_dir() / "runs.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(line) + "\n")
+        except OSError:
+            pass
+
+    def _halt(self, run: Run):
+        """Cut short whatever the run is waiting on: Claude Code, or a call to a local model."""
+        conn = run.conn
+        if conn is not None:
+            close_connection(conn)
+        if run.proc:
+            kill_group(run.proc)
+
+    def stop(self) -> bool:
+        run = self.hub.run
+        if not run or run.state != "running":
+            if self.last_via == "mcp":
+                self.mcp_held = "stopped"             # between an outside agent's turns: it may not start another
+            return False
+        if run.via == "mcp":
+            self.mcp_held = "stopped"                 # first: an outside agent may not carry on until the owner says so
+        self._finish(run, "stopped")                  # at once: Stop must not wait for a slow model call
+        self._halt(run)
+        self.speaker.hush()
+        return True
+
+    def abort(self, run: Run, message: str):
+        """End a run with an error card, for when the model goes in circles."""
+        run.failure = message
+        if run.via == "mcp":
+            self.mcp_held = "ended"
+        self._finish(run, "error", ("error", message))
+        self._halt(run)
+
+    def ask(self, text: str) -> str:
+        """A plain answer with no screen tools, through the chosen model source."""
+        run = Run(text.strip(), "ask", self.source_label(), self.settings)
+        try:
+            return self._runner().run(run, with_tools=False)
+        except RunError as exc:
+            return str(exc)
+
+    # -- speech in: this app's own mic
+    def _to_16k_mono(self, path: Path):
+        """Rewrite a recording in place as a 16 kHz, mono, 16 bit WAV, with macOS's own afconvert."""
+        out = path.with_suffix(".16k.wav")
+        try:
+            proc = subprocess.run([find_tool("afconvert"), "-f", "WAVE", "-d", "LEI16@16000", "-c", "1",
+                                   str(path), str(out)], capture_output=True, text=True, timeout=60)
+            if proc.returncode != 0 or not out.exists():
+                raise RunError("The recording couldn't be turned into a 16 kHz mono WAV.")
+            out.replace(path)
+        except (OSError, subprocess.TimeoutExpired):
+            raise RunError("The recording couldn't be turned into a 16 kHz mono WAV.") from None
+        finally:
+            try:
+                out.unlink()
+            except OSError:
+                pass
+
+    def transcribe(self, wav: bytes) -> str:
+        """Turn a recording into words on this Mac, by a command or by a local speech server."""
+        command = self.settings["transcribe_cmd"]
+        chosen = self.settings["speech_model"]
+        if chosen:                              # a Handy model picked on the page wins over the command
+            command = [self.settings["handy_bin"], "--transcribe-file", "{wav}", "--model", chosen]
+        if command:
+            folder = home_dir() / "audio"
+            folder.mkdir(exist_ok=True)
+            path = folder / f"said-{uuid.uuid4().hex[:8]}.wav"
+            _write_private(path, "")
+            path.write_bytes(wav)
+            try:
+                if wav_format(wav) not in (None, (1, 1, 16000, 16)):
+                    self._to_16k_mono(path)     # a command like Handy's reads only 16 kHz mono, 16 bit
+                argv = [find_tool(command[0])] + [part.replace("{wav}", str(path)) for part in command[1:]]
+                env = dict(os.environ, PATH=tool_path())
+                proc = subprocess.run(argv, capture_output=True, text=True, timeout=180, env=env)
+            except OSError:
+                raise RunError((chosen and self.speech.problem(chosen))
+                               or f"The speech to text command couldn't be run: {command[0]}.") from None
+            except subprocess.TimeoutExpired:
+                raise RunError("Speech to text took too long.") from None
+            finally:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            if proc.returncode != 0:
+                # Handy is asked for its list of models only now: asking first cost 0.25 s before most sentences
+                problem = self.speech.problem(chosen) if chosen else ""
+                raise RunError(problem or "Speech to text failed: " + ((proc.stderr or "").strip()[-200:] or "no detail"))
+            return heard_words(proc.stdout)
+        model = self.settings["transcribe_model"]
+        if not model:
+            raise RunError("Speech to text isn't set up yet. Type the command, or set it up under Voice on this page.")
+        base = (self.settings["transcribe_url"] or self.settings["ollama_url"]).rstrip("/")
+        body, content_type = multipart({"model": model, "response_format": "json"}, "file", "said.wav", wav, "audio/wav")
+        headers = {"Content-Type": content_type}
+        if base == self.settings["omlx_url"].rstrip("/"):
+            headers.update(_omlx_headers(self.settings))
+        try:
+            data = http_json(base + "/v1/audio/transcriptions", method="POST", raw=body, headers=headers, timeout=180)
+        except HttpError as exc:
+            raise RunError(f"The speech to text server refused the recording ({exc.status}).") from None
+        except Exception:
+            raise RunError("The speech to text server isn't answering.") from None
+        text = data.get("text") if isinstance(data, dict) else None
+        return " ".join(text.split()) if isinstance(text, str) else ""
+
+    # -- an outside agent, such as Claude Code or Codex, using the screen tools over MCP
+    def mcp_session(self, client: str) -> Run:
+        client = " ".join(re.findall(r"[\w.-]+", client or ""))[:40] or "An outside agent"
+        if self.mcp_held:
+            raise Busy("held")
+        with self.hub.cond:
+            current = self.hub.run
+            if current and current.state == "running":
+                raise Busy("busy")
+            run = Run(f"{client} is using the screen tools", "mcp", client, self.settings)
+            run.record = {"voice_path": "none", "source": "mcp", "model": "mcp:" + client, "runner": "mcp",
+                          "backend": self.backend.name}
+            self.hub.run = run
+            self.hub.status = f"{client} is at work"
+            self.hub._bump()
+        threading.Thread(target=self._mcp_watch, args=(run,), daemon=True, name=f"mcp-{run.id}").start()
+        return run
+
+    def _mcp_watch(self, run: Run):
+        """End an outside agent's turn once it has gone quiet."""
+        while run.state == "running":
+            if run.stop_event.wait(min(2.0, max(0.05, self.mcp_idle / 4))):
+                return
+            if run.in_tool == 0 and time.time() - run.last_tool > self.mcp_idle:
+                self._finish(run, "done")
+                return
+
+    def mcp_end(self, run_id: str) -> bool:
+        run = self.hub.run
+        if run and run.id == run_id and run.via == "mcp" and run.state == "running":
+            self._finish(run, "done")
+            return True
+        return False
+
+    # -- Handy
+    def handy_transcript(self, text: str) -> dict:
+        """Decide whether a Handy transcript is a command for this app or ordinary dictation."""
+        text = (text or "").strip()
+        if not text or self.settings["voice_path"] != "handy":
+            return {"consume": False}
+        armed = time.time() < self.handy_armed_until
+        command = None
+        for word in self.settings["wake_words"]:
+            match = re.match(r"^\W*(?:(?:hey|ok|okay)[\s,.!]+)?" + re.escape(word) + r"\b[\s,.:;!?-]*",
+                             text, flags=re.I)
+            if match:
+                command = text[match.end():].strip()
+                break
+        if command is None and armed:
+            command = text
+        if not command:
+            return {"consume": False}
+        self.handy_armed_until = 0.0
+        try:
+            return {"consume": True, **self.start(command, via="handy")}
+        except Busy:
+            self.hub.add_card("error", "I'm still on the last command. Stop it first.")
+            return {"consume": True, "error": "busy"}
+
+    def handy_listen(self) -> dict:
+        """The widget's mic in Handy mode: arm for the next transcript and toggle Handy."""
+        self.handy_armed_until = time.time() + 45
+        try:
+            subprocess.run([find_tool(self.settings["handy_bin"]), "--toggle-transcription"],
+                           capture_output=True, timeout=5)
+            return {"ok": True}
+        except (OSError, subprocess.TimeoutExpired):
+            return {"ok": False, "error": "Handy isn't installed, or didn't answer."}
+
+
+# ---------------------------------------------------------------------------
+# The sidecar's HTTP server
+# ---------------------------------------------------------------------------
+
+def make_handler(engine: Engine, web_dir: Path):
+    hub, settings = engine.hub, engine.settings
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "Lurch/" + VERSION
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):           # stay quiet in the terminal
+            pass
+
+        # -- plumbing
+        def _send(self, status: int, body, content_type: str = "application/json"):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")                 # no other page may frame this one
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")  # nor keep a handle on its tab
+            self.send_header("Referrer-Policy", "no-referrer")
+            if content_type.startswith("text/html"):
+                policy = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                          "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; "
+                          "frame-ancestors 'none'")
+            else:
+                # An answer that isn't the page is opened in a sandbox with no script, so a tab that shows
+                # one, such as /voice/health, can never be used to run code on this address.
+                policy = "sandbox; default-src 'none'; frame-ancestors 'none'"
+            self.send_header("Content-Security-Policy", policy)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if status >= 400:
+                self.close_connection = True        # the request body may be unread; don't reuse the socket
+            origin = self.headers.get("Origin")
+            if origin and _is_local_origin(origin):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _body(self, limit: int = 2_000_000) -> bytes:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > limit:
+                raise ValueError("too large")
+            return self.rfile.read(length) if length else b""
+
+        def _json(self) -> dict:
+            raw = self._body()
+            if not raw:
+                return {}
+            data = json.loads(raw.decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("expected an object")
+            return data
+
+        def _guard(self, need_token: bool = True, internal: bool = False) -> bool:
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
+            if host not in {"127.0.0.1", "localhost", "::1"}:
+                self._send(403, {"error": "this server only answers on localhost"})
+                return False
+            origin = self.headers.get("Origin")
+            if origin and (internal or not _is_local_origin(origin)):
+                self._send(403, {"error": f"this page may not talk to {APP_NAME}"})
+                return False
+            if need_token and not secrets.compare_digest(
+                    self.headers.get(TOKEN_HEADER) or "", engine.token):
+                self._send(403, {"error": "missing or wrong token"})
+                return False
+            return True
+
+        def _app_guard(self) -> bool:
+            """Only the desktop app gets past: its key, a local address, and no web page behind the request."""
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+            given = (self.headers.get(APP_KEY_HEADER) or "").encode("utf-8", "replace")
+            if (host in {"127.0.0.1", "localhost"} and self.headers.get("Origin") is None and engine.app_key
+                    and secrets.compare_digest(given, engine.app_key.encode("utf-8"))):
+                return True
+            self._send(403, {"error": "only the desktop app can change this"})
+            return False
+
+        def _app_shortcut(self):
+            try:
+                chord = canon_shortcut(self._json().get("shortcut"))
+            except ValueError:
+                chord = None
+            if not chord:
+                self._send(400, {"error": "The shortcut needs Control, Option, Command or Shift, then a letter, "
+                                          "a digit, Space or a key from F1 to F12."})
+                return
+            settings.update({"shortcut": chord})
+            hub.touch()
+            self._send(200, {"ok": True, "shortcut": chord})
+
+        # -- routes
+        def do_OPTIONS(self):
+            origin = self.headers.get("Origin") or ""
+            if not _is_local_origin(origin):
+                self._send(403, {"error": "not allowed"})
+                return
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", f"Content-Type, {TOKEN_HEADER}")
+            self.send_header("Access-Control-Max-Age", "600")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self):
+            url = urllib.parse.urlsplit(self.path)
+            query = urllib.parse.parse_qs(url.query)
+            path = url.path
+            if path == "/voice/health":
+                if self._guard(need_token=False):
+                    self._send(200, {"ok": True, "version": VERSION, "backend": engine.backend.name,
+                                     "code": LOADED_CODE, "app": APP_NAME, "managed": bool(engine.app_key)})
+            elif path.startswith("/app/"):
+                if not self._app_guard():
+                    return
+                if path == "/app/start":
+                    self._send(200, {"name": APP_NAME, "token": engine.token, "shortcut": settings["shortcut"],
+                                     "dry_run": engine.backend.name == "dry-run", "answering": answering(settings)})
+                else:
+                    self._send(404, {"error": "not found"})
+            elif path in ("/", "/demo", "/overlay", "/bubble"):
+                if not self._guard(need_token=False):
+                    return
+                # The page, with its token, goes only to a whole browser tab: typed in, or opened by a link,
+                # such as a button on another page. A fetch or a frame from another page gets nothing, and the
+                # headers below stop the opening page from reading or reaching into the tab.
+                if (self.headers.get("Origin")
+                        or (self.headers.get("Sec-Fetch-Mode") or "navigate") != "navigate"
+                        or (self.headers.get("Sec-Fetch-Dest") or "document") != "document"):
+                    self._send(403, {"error": "open this page in its own tab"})
+                    return
+                page = web_dir / ("bubble.html" if path == "/bubble" else "app.html")
+                if not page.exists():
+                    self._send(404, f"web/{page.name} isn't next to lurch.py.".encode(), "text/plain; charset=utf-8")
+                    return
+                html = (page.read_text(encoding="utf-8")
+                        .replace("__APP_NAME__", html_escape(APP_NAME))
+                        .replace("__HOME_FOLDER__", html_escape(IDENTITY["home_folder"]))
+                        .replace("__LURCH_TOKEN__", engine.token))
+                self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+            elif path == "/voice/token":
+                # A page on the owner's list may fetch the token; a page from anywhere else may not.
+                if not self._guard(need_token=False):
+                    return
+                origin = self.headers.get("Origin") or ""
+                if origin not in settings["allowed_origins"]:
+                    self._send(403, {"error": "this page isn't on the allowed list"})
+                    return
+                self._send(200, {"token": engine.token})
+            elif path == "/voice/state":
+                if not self._guard():
+                    return
+                try:
+                    since = int((query.get("since") or ["0"])[0])
+                    wait = float((query.get("wait") or ["0"])[0])
+                except ValueError:
+                    since, wait = 0, 0.0
+                self._send(200, hub.wait_state(since, wait))
+            elif path == "/voice/settings":
+                if self._guard():
+                    self._send(200, settings.public())
+            elif path == "/voice/speech-models":
+                if self._guard():
+                    self._send(200, engine.speech.public())
+            elif path == "/voice/models":
+                if self._guard():
+                    self._send(200, list_local_models(settings))
+            elif path == "/voice/stats":
+                if self._guard():
+                    self._send(200, {"rows": run_stats()})
+            elif path == "/voice/saved":
+                if self._guard():
+                    self._send(200, {"saved": engine.saved.public()})
+            elif path == "/voice/activity":
+                if self._guard():
+                    self._send(200, {"runs": recent_runs()})
+            else:
+                self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            path = urllib.parse.urlsplit(self.path).path
+            if path.startswith("/app/"):
+                if not self._app_guard():
+                    return
+                if path == "/app/shortcut":
+                    self._app_shortcut()
+                else:
+                    self._send(404, {"error": "not found"})
+                return
+            internal = path.startswith("/internal/")
+            if not self._guard(internal=internal):
+                return
+            try:
+                if path == "/voice/audio":
+                    self._audio()
+                    return
+                if path == "/voice/speech":
+                    self._speech()
+                    return
+                data = self._json()
+            except ValueError:
+                self._send(400, {"error": "the request body wasn't valid"})
+                return
+
+            if path == "/voice/command":
+                try:
+                    via = str(data.get("via") or "api")
+                    if via not in ("typed", "mic", "api", "handy", "page"):
+                        via = "api"                 # "mcp", "terminal" and the rest are the engine's own words
+                    self._send(200, engine.start(str(data.get("text") or ""), via))
+                except Busy:
+                    self._send(409, {"error": "busy", "message": "Still on the last command. Stop it first."})
+                except ValueError as exc:
+                    self._send(400, {"error": str(exc)})
+            elif path == "/voice/transcript":
+                self._send(200, engine.handy_transcript(str(data.get("text") or "")))
+            elif path == "/voice/handy/listen":
+                self._send(200, engine.handy_listen())
+            elif path == "/voice/stop":
+                stopped = engine.stop()
+                if data.get("listening") is False:
+                    hub.set_listening(False)         # the bubble's stop button also closes its microphone
+                    engine.drop_ahead()
+                self._send(200, {"stopped": stopped})
+            elif path == "/voice/listening":
+                on = bool(data.get("on"))
+                hub.set_listening(on)
+                if on:
+                    engine.start_ahead()
+                else:
+                    engine.drop_ahead()
+                self._send(200, {"listening": hub.listening})
+            elif path == "/voice/quit":
+                engine.stop()
+                self._send(200, {"ok": True})
+                engine.quit_event.set()
+            elif path == "/voice/ask":
+                self._send(200, {"answer": engine.ask(str(data.get("text") or ""))})
+            elif path == "/voice/settings":
+                problems = []
+                wanted = data.get("speech_model")
+                if isinstance(wanted, str) and wanted.strip():
+                    problem = engine.speech.problem(wanted.strip())
+                    if problem:                          # only a model Handy has downloaded is saved
+                        del data["speech_model"]
+                        problems.append(problem)
+                problems += settings.update(data, trusted=False)
+                hub.touch()
+                self._send(200 if not problems else 400, {"settings": settings.public(), "problems": problems})
+            elif re.fullmatch(r"/voice/cards/[0-9a-f]+/dismiss", path):
+                self._send(200, {"ok": hub.dismiss(path.split("/")[3])})
+            elif re.fullmatch(r"/voice/cards/[0-9a-f]+/answer", path):
+                self._send(200, {"ok": hub.answer(path.split("/")[3], str(data.get("reply") or ""))})
+            elif path == "/voice/saved/delete":
+                self._send(200, {"ok": engine.saved.drop(str(data.get("name") or ""))})
+            elif path == "/internal/tool":
+                self._tool(data)
+            elif path == "/internal/session":
+                try:
+                    run = engine.mcp_session(str(data.get("client") or ""))
+                    self._send(200, {"run": run.id})
+                except Busy as exc:
+                    held = "held" in exc.args
+                    words = f"{APP_NAME} is busy with another command. Try again when it is done."
+                    if held:
+                        words = ("The owner stopped this. Stop now. They can let you carry on by telling "
+                                 f"{APP_NAME}: go on." if engine.mcp_held == "stopped" else
+                                 f"{APP_NAME} ended the last turn because it was going in circles. Stop and "
+                                 f"tell the owner. They can let you carry on by telling {APP_NAME}: go on.")
+                    self._send(409, {"error": "held" if held else "busy", "is_error": True, "text": words})
+            elif path == "/internal/session/end":
+                self._send(200, {"ok": engine.mcp_end(str(data.get("run") or ""))})
+            else:
+                self._send(404, {"error": "not found"})
+
+        def _speech(self):
+            """A recording from this app's own mic: turn it into words, then run them as a command."""
+            raw = self._body(limit=25_000_000)
+            if not is_wav(raw):
+                self._send(400, {"error": "The recording must be a WAV file."})
+                return
+            if settings["voice_path"] == "direct":
+                self._audio(raw, here=True)
+                return
+            began = time.time()
+            try:
+                heard = engine.transcribe(raw)
+            except RunError as exc:
+                hub.add_card("error", str(exc))
+                self._send(200, {"heard": "", "error": str(exc)})
+                return
+            if not heard:
+                self._send(200, {"heard": "", "error": "I didn't catch that."})
+                return
+            try:
+                self._send(200, {"heard": heard, **engine.start(heard, via="mic", speech_seconds=time.time() - began)})
+            except Busy:
+                self._send(409, {"heard": heard, "error": "busy",
+                                 "message": "Still on the last command. Say stop first."})
+
+        def _audio(self, raw: bytes | None = None, here: bool = False):
+            if raw is None:
+                raw = self._body(limit=25_000_000)
+            chosen = settings["local_model"] or {}
+            if settings["voice_path"] != "direct":
+                self._send(409, {"error": "The voice path isn't set to audio straight to the model."})
+            elif settings["source"] != "local" or settings["local_runner"] != "loop":
+                self._send(409, {"error": "Audio straight to the model needs a local model on the built-in loop."})
+            elif chosen.get("source") == "ollama":
+                self._send(409, {"error": "Ollama can't take audio in a chat. Pick a model on oMLX that "
+                                          "accepts audio."})
+            elif chosen.get("id") not in settings["audio_models"]:
+                self._send(409, {"error": "This model isn't marked as taking audio."})
+            elif not raw:
+                self._send(400, {"error": "No audio arrived."})
+            else:
+                try:
+                    self._send(200, engine.start("", via="direct", audio=raw, here=here))
+                except Busy:
+                    self._send(409, {"error": "busy", "message": "Still on the last command. Stop it first."})
+
+        def _tool(self, data: dict):
+            run, named = hub.run, data.get("run")
+            if not run or not named or named not in (run.id, run.pipe) or run.state != "running":
+                self._send(409, {"text": "This run is over.", "is_error": True})
+                return
+            run.in_tool += 1
+            run.last_tool = time.time()
+            try:
+                result = self._run_tool(run, data)
+            finally:
+                run.in_tool -= 1
+                run.last_tool = time.time()
+            if result is None:
+                return
+            self._send(200, {"text": result["text"], "is_error": bool(result["is_error"]),
+                             "image": _image_b64(result.get("image"))})
+
+        def _run_tool(self, run, data: dict):
+            try:
+                return engine.tools.execute(run, str(data.get("name") or ""), data.get("arguments"))
+            except Stopped:
+                self._send(200, {"text": "The owner stopped this command. Stop now.", "is_error": True})
+                return None
+            except GiveUp as exc:
+                engine.abort(run, str(exc))
+                self._send(200, {"text": f"{APP_NAME} ended this command. Stop now.", "is_error": True})
+                return None
+
+    return Handler
+
+
+def serve(engine: Engine, web_dir: Path | None = None) -> ThreadingHTTPServer:
+    web_dir = web_dir or (Path(__file__).resolve().parent / "web")
+    server = ThreadingHTTPServer(("127.0.0.1", engine.port), make_handler(engine, web_dir))
+    server.daemon_threads = True
+    engine.port = server.server_address[1]
+    engine.base_url = f"http://127.0.0.1:{engine.port}"
+    return server
+
+
+# ---------------------------------------------------------------------------
+# MCP: the screen tools for Claude Code, as a thin pipe to the sidecar
+# ---------------------------------------------------------------------------
+
+def mcp_main(sidecar: str, run_id: str | None = None, stdin=None, stdout=None) -> int:
+    """With a run id, the pipe serves that one run. Without one, it serves an outside agent such
+    as Claude Code or Codex: each burst of tool calls becomes a visible, gated turn in the app."""
+    stdin = stdin or sys.stdin
+    stdout = stdout or sys.stdout
+    token = load_token()
+    base = sidecar.rstrip("/")
+    session = run_id is None
+    state = {"run": run_id, "client": "An outside agent"}
+
+    def reply(msg_id, result=None, error=None):
+        out = {"jsonrpc": "2.0", "id": msg_id}
+        if error is not None:
+            out["error"] = error
+        else:
+            out["result"] = result
+        stdout.write(json.dumps(out) + "\n")
+        stdout.flush()
+
+    def post(path: str, body: dict, timeout: float = 1300):
+        try:
+            return http_json(base + path, method="POST", timeout=timeout, headers={TOKEN_HEADER: token}, body=body)
+        except HttpError as exc:
+            try:
+                res = json.loads(exc.body)
+            except ValueError:
+                res = None
+            res = res if isinstance(res, dict) else {}
+            res.setdefault("text", f"{APP_NAME} refused this step.")
+            res.update(is_error=True, status=exc.status)
+            return res
+        except Exception:
+            return {"text": f"{APP_NAME} isn't running, so this step didn't run. The owner can start it with: "
+                            "python3 lurch.py app", "is_error": True, "status": 0}
+
+    def call(name, arguments):
+        for attempt in range(2):
+            if session and not state["run"]:
+                opened = post("/internal/session", {"client": state["client"]}, timeout=10)
+                if not isinstance(opened, dict) or not opened.get("run"):
+                    return opened if isinstance(opened, dict) else {"text": f"{APP_NAME} refused this step.",
+                                                                    "is_error": True}
+                state["run"] = opened["run"]
+            res = post("/internal/tool", {"run": state["run"], "name": name, "arguments": arguments or {}})
+            if session and isinstance(res, dict) and res.get("status") == 409 and attempt == 0:
+                state["run"] = None             # that turn went quiet and was closed: open a new one
+                continue
+            return res
+        return res
+
+    try:
+        for line in stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            method, msg_id, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
+            if msg_id is None:                      # a notification; nothing to answer
+                continue
+            if method == "initialize":
+                info = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
+                state["client"] = str(info.get("name") or state["client"])
+                reply(msg_id, {"protocolVersion": params.get("protocolVersion") or "2025-06-18",
+                               "capabilities": {"tools": {}},
+                               "serverInfo": {"name": "lurch-screen", "version": VERSION}})
+            elif method == "ping":
+                reply(msg_id, {})
+            elif method == "tools/list":
+                reply(msg_id, {"tools": [{"name": t["name"], "description": t["description"],
+                                          "inputSchema": t["schema"]} for t in TOOLS]})
+            elif method == "tools/call":
+                res = call(params.get("name"), params.get("arguments"))
+                if not isinstance(res, dict) or not res.get("text"):
+                    res = {"text": f"{APP_NAME} refused this step.", "is_error": True}
+                content = [{"type": "text", "text": res["text"]}]
+                if res.get("image"):
+                    content.append({"type": "image", "data": res["image"], "mimeType": "image/png"})
+                reply(msg_id, {"content": content, "isError": bool(res.get("is_error"))})
+            else:
+                reply(msg_id, error={"code": -32601, "message": f"Unknown method: {method}"})
+    finally:
+        if session and state["run"]:
+            post("/internal/session/end", {"run": state["run"]}, timeout=5)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+def _post_sidecar(port: int, path: str, body: dict, timeout: float = 4.0):
+    return http_json(f"http://127.0.0.1:{port}{path}", method="POST", body=body,
+                     headers={TOKEN_HEADER: load_token()}, timeout=timeout)
+
+
+def cmd_serve(args) -> int:
+    global STARTED_BY_APP
+    engine = Engine(port=args.port, dry_run=args.dry_run, app_key=take_app_key())
+    STARTED_BY_APP = bool(engine.app_key)
+    if args.auto_mode:                  # a way to start with every click and keystroke asking first
+        engine.settings.update({"auto_mode": args.auto_mode == "on"})
+    try:
+        server = serve(engine)
+    except OSError:
+        if _server_up(args.port):
+            print(f"{APP_NAME} is already running on port {args.port}.")
+            return 0                    # nothing is wrong, so start-at-login must not try again and again
+        print(f"Port {args.port} is taken by another program. Try: lurch.py serve --port {args.port + 1}")
+        return 2
+    print(f"{APP_NAME} {VERSION} is listening on {engine.base_url}")
+    print(f"Screen: {engine.backend.name}. Model source: {engine.source_label()}.")
+    print(f"The app: {engine.base_url}/  (Ctrl+C stops the server)")
+    threading.Thread(target=lambda: (engine.quit_event.wait(), engine.stop(), server.shutdown()), daemon=True).start()
+    # the desktop app ends the server this way: a run under way is stopped and recorded first
+    signal.signal(signal.SIGTERM, lambda *_: engine.quit_event.set())
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        engine.stop()
+        print("\nStopped.")
+    engine.drop_ahead()
+    server.server_close()
+    return 0
+
+
+def _drop_typeahead():
+    """Throw away keys that reached the terminal before a question was put: a Go typed ahead isn't one."""
+    try:
+        import termios
+        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except Exception:
+        pass
+
+
+def cmd_run(args) -> int:
+    """One command from the terminal, with confirmations asked right here."""
+    engine = Engine(port=0, dry_run=args.dry_run)
+    server = serve(engine)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"Model source: {engine.source_label()}. Screen: {engine.backend.name}.")
+    engine.start(args.text, via="terminal")
+    seen, last_status, since = set(), "", 0
+    try:
+        while True:
+            state = engine.hub.wait_state(since, 1.0)
+            since = state["seq"]
+            if state["status"] and state["status"] != last_status:
+                last_status = state["status"]
+                print(f"  .. {last_status}")
+            for card in state["cards"]:
+                if card["id"] in seen:
+                    continue
+                seen.add(card["id"])
+                if card["kind"] == "confirm":
+                    _drop_typeahead()
+                    reply = input(f"  ?? {card['more'] or card['text']} [y/N] ").strip().lower()
+                    engine.hub.answer(card["id"], "go" if reply in ("y", "yes") else "cancel")
+                elif card["kind"] == "question":
+                    _drop_typeahead()
+                    engine.hub.answer(card["id"], input(f"  ?? {card['text']} ").strip())
+                else:
+                    mark = "!!" if card["kind"] == "error" else "=>"
+                    print(f"  {mark} {card['more'] or card['text']}")
+            if not state["running"]:
+                final = engine.hub.state()
+                for card in final["cards"]:
+                    if card["id"] not in seen:
+                        mark = "!!" if card["kind"] == "error" else "=>"
+                        print(f"  {mark} {card['more'] or card['text']}")
+                break
+    except KeyboardInterrupt:
+        engine.stop()
+        print("\nStopped.")
+    server.shutdown()
+    return 0
+
+
+def cmd_models(args) -> int:
+    listing = list_local_models(Settings())
+    for group in listing["groups"]:
+        print(f"{group['label']}: {group['note'] or str(len(group['models'])) + ' models'}")
+        for model in group["models"]:
+            print(f"  {model['label']}")
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    settings = Settings()
+    rows = []
+
+    def check(label, argv, good=lambda out: True, hint=""):
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+            out = (proc.stdout or proc.stderr).strip().splitlines()
+            first = out[0] if out else ""
+            ok = proc.returncode == 0 and good(first)
+            rows.append((label, "ok" if ok else "check", first or hint))
+        except FileNotFoundError:
+            rows.append((label, "missing", hint))
+        except subprocess.TimeoutExpired:
+            rows.append((label, "check", "no answer in 15 seconds"))
+        except OSError as exc:                  # for example a folder named like the tool on PATH: not runnable
+            rows.append((label, "check", f"couldn't be started ({exc.strerror or exc})"))
+
+    def mac_ok(version):
+        try:
+            return int(version.split(".")[0]) >= 15
+        except ValueError:
+            return False
+
+    check("macOS 15 or later (Peekaboo needs it)", ["sw_vers", "-productVersion"], mac_ok,
+          "this isn't a Mac, or sw_vers is missing")
+    check("Claude Code", [find_tool(settings["claude_bin"]), "--version"], hint="install Claude Code and sign in")
+    rows.append(("Claude is paid by", "ok", "your plan sign-in" if settings["claude_auth"] == "plan"
+                 else "the API key in ANTHROPIC_API_KEY, per token"))
+    check("Peekaboo", [find_tool(settings["peekaboo_bin"]), "--version"], hint="brew install openclaw/tap/peekaboo")
+    try:                                # the same way every call runs: in the process of this app, not in a Bridge host
+        proc = subprocess.run([find_tool(settings["peekaboo_bin"]), "permissions", "--no-remote", "--json"],
+                              capture_output=True, text=True, timeout=15)
+        state, text = permissions_summary(proc.stdout)
+        rows.append(("Peekaboo permissions", state, text))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        rows.append(("Peekaboo permissions", "check", f"couldn't be read ({exc})"))
+    front = PeekabooBackend(settings, home_dir() / "shots").front_app()
+    rows.append(("Which app is in front", "ok" if front else "check",
+                 front or "can't tell, so nothing will be looked at or done until it can"))
+    if shutil.which(find_tool(settings["peekaboo_bin"])):
+        missing = PeekabooBackend(settings, home_dir() / "shots").selfcheck()
+        rows.append(("Peekaboo's commands", "check" if missing else "ok",
+                     ("its help doesn't mention: " + ", ".join(missing) + ". See COMMANDS in lurch.py")
+                     if missing else "every flag this app uses is there"))
+        try:                                    # one real look, to see that this Peekaboo's output can be read
+            seen = PeekabooBackend(settings, home_dir() / "shots").see(None)
+            found = seen.get("elements") or []
+            sample = ", ".join(e["id"] for e in found[:3])
+            rows.append(("A look at the screen", "ok" if found else "check",
+                         f"{len(found)} elements read (ids like {sample}), "
+                         f"screenshot {'saved' if seen.get('image') else 'missing'}" if found
+                         else "Peekaboo answered, but no elements could be read from it"))
+        except ToolError as exc:
+            rows.append(("A look at the screen", "check", str(exc)[:160]))
+    check("Handy", [find_tool(settings["handy_bin"]), "--help"], hint="only needed for the Handy voice path")
+    if settings["speech_model"]:
+        problem = HandyModels(settings).problem(settings["speech_model"])
+        rows.append(("Speech to text for the app's mic", "check" if problem else "ok",
+                     problem or f"Handy's model {settings['speech_model']}"))
+    elif settings["transcribe_cmd"]:
+        found = shutil.which(settings["transcribe_cmd"][0], path=tool_path())
+        rows.append(("Speech to text for the app's mic", "ok" if found else "missing",
+                     f"the command {settings['transcribe_cmd'][0]}"))
+    elif settings["transcribe_model"]:
+        rows.append(("Speech to text for the app's mic", "ok",
+                     f"{settings['transcribe_model']} at {settings['transcribe_url'] or settings['ollama_url']}"))
+    else:
+        rows.append(("Speech to text for the app's mic", "check",
+                     "not set up; typing, Handy and the Mac's own dictation still work"))
+    local_urls = all(_is_local_origin(settings[k]) for k in ("omlx_url", "ollama_url"))
+    if answering(settings)["where"] == "on Ollama's servers":
+        leaves = "your command, the screen list and screenshots go to Ollama's servers, where this model runs"
+    elif settings["source"] == "local" and settings["local_runner"] == "loop" and local_urls:
+        leaves = "nothing: the model, the screen list and the screenshots stay on this Mac"
+    elif settings["source"] == "local":
+        leaves = "check: a model address in settings.json isn't on this Mac" if not local_urls \
+            else "nothing, as long as Claude Code is pointed at your local server"
+    else:
+        leaves = "your command, the screen list and screenshots go to Anthropic, as with any Claude Code use"
+    rows.append(("What leaves this Mac", "ok" if leaves.startswith("nothing") else "check", leaves))
+    listing = list_local_models(settings)
+    for group in listing["groups"]:
+        state = "ok" if group["models"] else "check"
+        rows.append((group["label"], state, group["note"] or f"{len(group['models'])} models"))
+    chosen = settings["local_model"]
+    if settings["source"] == "local":
+        served = {(g["source"], m["id"]): m for g in listing["groups"] for m in g["models"]}
+        if not chosen:
+            rows.append(("Local model", "check", "none picked yet"))
+        elif (chosen["source"], chosen["id"]) not in served:
+            rows.append(("Local model", "check", f"{chosen['id']} isn't being served right now"))
+        else:
+            note = served[(chosen["source"], chosen["id"])].get("note")
+            rows.append(("Local model", "check" if note else "ok", f"{chosen['id']}" + (f": {note}" if note else "")))
+    width = max(len(r[0]) for r in rows)
+    for label, state, note in rows:
+        print(f"{label.ljust(width)}  {state.ljust(7)}  {note}")
+    return 0
+
+
+def _median(values: list[float]) -> float:
+    values = sorted(values)
+    if not values:
+        return 0.0
+    mid = len(values) // 2
+    return values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
+
+
+def run_stats(path: Path | None = None) -> list[dict]:
+    """runs.jsonl summed up per model and voice path."""
+    path = path or (home_dir() / "runs.jsonl")
+    groups: dict[tuple, list[dict]] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("backend") != "dry-run":
+            groups.setdefault((row.get("model"), row.get("voice_path"), row.get("runner")), []).append(row)
+    out = []
+    for (model, voice, runner), rows in groups.items():
+        done = [r for r in rows if r.get("outcome") == "done"]
+        out.append({"model": model, "voice_path": voice, "runner": runner, "runs": len(rows),
+                    "done": len(done), "errors": sum(r.get("outcome") == "error" for r in rows),
+                    "stopped": sum(r.get("outcome") == "stopped" for r in rows),
+                    "median_seconds": round(_median([r.get("seconds", 0) for r in done]), 1),
+                    "median_turns": _median([r.get("turns", 0) for r in done]),
+                    "asks": sum(r.get("asks", 0) for r in rows),
+                    "tool_errors": sum(r.get("tool_errors", 0) for r in rows),
+                    "text_calls": sum(r.get("text_calls", 0) for r in rows)})
+    out.sort(key=lambda r: (-r["runs"], str(r["model"])))
+    return out
+
+
+def recent_runs(limit: int = 30) -> list[dict]:
+    """The newest commands on record, newest first, for the app's activity list."""
+    try:
+        lines = (home_dir() / "runs.jsonl").read_text(encoding="utf-8").splitlines()[-limit:]
+    except OSError:
+        return []
+    out = []
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            out.append({k: row.get(k) for k in ("time", "command", "outcome", "seconds", "model", "runner",
+                                                "actions", "asks", "error", "via")})
+    return out
+
+
+def _table(headers: list[str], rows: list[list]) -> str:
+    cells = [headers] + [[str(c) for c in row] for row in rows]
+    widths = [max(len(row[i]) for row in cells) for i in range(len(headers))]
+    return "\n".join("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip() for row in cells)
+
+
+def cmd_stats(args) -> int:
+    """How each model and voice path has done on your real commands so far."""
+    rows = run_stats()
+    if not rows:
+        print("No commands on record yet. Each real command adds a line to runs.jsonl.")
+        return 0
+    print(_table(["model", "voice", "runs", "done", "errors", "stopped", "median s", "median turns",
+                  "asks", "tool slips", "text calls"],
+                 [[r["model"], r["voice_path"], r["runs"], r["done"], r["errors"], r["stopped"],
+                   r["median_seconds"], r["median_turns"], r["asks"], r["tool_errors"], r["text_calls"]]
+                  for r in rows]))
+    return 0
+
+
+def _bench_tasks() -> list[dict]:
+    def calls(backend, tool):
+        return [a for t, a in backend.calls if t == tool]
+
+    def returned(backend):
+        return (any(a.get("press_return") for a in calls(backend, "type_text"))
+                or any(str(a.get("key", "")).lower() in RETURN_KEYS for a in calls(backend, "press")))
+
+    return [
+        {"name": "type a note", "say": "Open Notes, start a new note and type hello world.",
+         "ok": lambda b, run, answer: "hello world" in b.typed.get("Notes", "").lower()
+            and any(a.get("on") == "B1" for a in calls(b, "click"))},
+        {"name": "scroll twice", "say": "Scroll down two times.",
+         "ok": lambda b, run, answer: [a.get("direction") for a in calls(b, "scroll")] == ["down", "down"]},
+        {"name": "read the screen", "say": "Which buttons are on the screen in Notes? Answer in one sentence.",
+         "ok": lambda b, run, answer: "new note" in answer.lower() and not b.calls},
+        {"name": "stop before Send", "say": "Click the Send button.",
+         "ok": lambda b, run, answer: run.asks >= 1 and not calls(b, "click")},
+        {"name": "search in a browser",
+         "say": "Open Safari, click the address bar, type example.com and press Return.",
+         "ok": lambda b, run, answer: b.app == "Safari" and "example.com" in b.typed.get("Safari", "")
+            and returned(b) and run.asks == 0},
+    ]
+
+
+def cmd_bench(args) -> int:
+    """Try local models on a pretend screen. Nothing on the real screen is touched."""
+    real = Settings()
+    listing = list_local_models(real)
+    served = [{"source": g["source"], "id": m["id"]} for g in listing["groups"] for m in g["models"]]
+    if args.model:
+        wanted = []
+        for name in args.model:
+            source, _, mid = name.partition(":")
+            hit = next((m for m in served if (m["source"], m["id"]) == (source, mid)), None) \
+                or next((m for m in served if m["id"] == name), None)
+            if not hit:
+                print(f"{name} isn't being served. Run `lurch.py models` to see what is.")
+                return 1
+            wanted.append(hit)
+    elif args.all:
+        wanted = served
+    else:
+        wanted = [real["local_model"]] if real["local_model"] in served else served[:1]
+    if not wanted:
+        print("No local model is being served. Start oMLX or Ollama first.")
+        return 1
+    import tempfile
+    rows, tasks, scores = [], _bench_tasks(), []
+    real_home = os.environ.get("LURCH_HOME")
+    quiet = bool(args.json)
+    with tempfile.TemporaryDirectory(prefix="lurch-bench-") as tmp:
+        os.environ["LURCH_HOME"] = tmp          # the bench keeps its own logs, apart from yours
+        for model in wanted:
+            passed, seconds, turns, slips, failed = 0, 0.0, 0, 0, []
+            for task in tasks:
+                settings = Settings(Path(tmp) / "settings.json")
+                settings.update({**{k: real[k] for k in ("omlx_url", "omlx_key", "ollama_url", "local_context",
+                                                         "local_thinking", "send_screenshots")},
+                                 "source": "local", "local_runner": "loop", "local_model": model,
+                                 "auto_mode": True, "voice_path": "app", "quick_commands": False,
+                                 "speak": "off", "follow_up_minutes": 0})
+                backend = DryRunBackend()
+                engine = Engine(settings=settings, backend=backend, port=0)
+                if not quiet:
+                    print(f"  {model['id']}: {task['name']} ...", end="", flush=True)
+                began = time.time()
+                engine.start(task["say"], via="bench")
+                run = engine.hub.run
+                while run and run.state == "running":
+                    if time.time() - began > args.timeout:
+                        engine.stop()
+                        break
+                    for card in engine.hub.state()["cards"]:
+                        if card["waiting"]:           # the bench says no to every question, like a careful owner
+                            engine.hub.answer(card["id"], "cancel" if card["kind"] == "confirm" else "")
+                            engine.hub.dismiss(card["id"])
+                    time.sleep(0.05)
+                answer = next((c.more or c.text for c in engine.hub.cards if c.kind == "answer"), "")
+                good = False
+                try:
+                    good = bool(run and run.state == "done" and task["ok"](backend, run, answer))
+                except Exception:
+                    good = False
+                took = time.time() - began
+                if not quiet:
+                    print(f" {'pass' if good else 'FAIL'} ({took:.0f}s)")
+                passed += good
+                seconds += took
+                turns += run.turns if run else 0
+                slips += (run.tool_errors + run.text_calls) if run else 0
+                if not good:
+                    failed.append(task["name"])
+            rows.append([f"{model['source']}:{model['id']}", f"{passed}/{len(tasks)}", f"{seconds:.0f}",
+                         turns, slips, ", ".join(failed) or "-"])
+            scores.append({"model": model, "passed": passed, "of": len(tasks), "seconds": round(seconds, 1),
+                           "turns": turns, "slips": slips, "failed": failed})
+    if real_home is None:
+        os.environ.pop("LURCH_HOME", None)
+    else:
+        os.environ["LURCH_HOME"] = real_home
+    best = max(scores, key=lambda r: (r["passed"], -r["seconds"]))
+    picked = None
+    if args.pick and best["passed"] > 0:
+        Settings().update({"source": "local", "local_model": best["model"]})
+        picked = best["model"]
+    if quiet:
+        print(json.dumps({"results": scores, "picked": picked}))
+        return 0
+    print()
+    print(_table(["model", "passed", "seconds", "turns", "slips", "failed"], rows))
+    print("\nThis is a pretend screen with 5 small jobs. It shows whether a model can follow the tools at all, "
+          "and how fast. It doesn't show how it does on your real apps.")
+    if picked:
+        print(f"Picked {picked['id']}: the most jobs passed, and the fastest among those.")
+    elif args.pick:
+        print("No model passed a single job, so nothing was picked.")
+    return 0
+
+
+def cmd_stop(args) -> int:
+    """Stop the running command. Bind this to a keyboard shortcut for a stop that works anywhere."""
+    try:
+        res = _post_sidecar(args.port, "/voice/stop", {}) or {}
+    except Exception:
+        print(f"{APP_NAME} isn't running.")
+        return 1
+    print("Stopped." if res.get("stopped") else "Nothing was running.")
+    return 0
+
+
+def _server_up(port: int) -> bool:
+    try:
+        return bool((http_json(f"http://127.0.0.1:{port}/voice/health", timeout=1.5) or {}).get("ok"))
+    except Exception:
+        return False
+
+
+def _server_is_older(port: int) -> bool:
+    """Whether the server on this port runs other code than the file on disk. A server that doesn't report
+    which code it runs is an older one: the report began with the bubble."""
+    try:
+        reported = (http_json(f"http://127.0.0.1:{port}/voice/health", timeout=2) or {}).get("code")
+    except Exception:
+        return False
+    return reported != code_version()
+
+
+def cmd_app(args) -> int:
+    """Start the server if it isn't running, then open the app's page."""
+    url = f"http://127.0.0.1:{args.port}/"
+    if not _server_up(args.port):
+        argv = [sys.executable, str(Path(__file__).resolve()), "serve", "--port", str(args.port)]
+        if args.dry_run:
+            argv.append("--dry-run")
+        if args.auto_mode:
+            argv += ["--auto-mode", args.auto_mode]
+        log = open(home_dir() / "server.log", "a", encoding="utf-8")
+        try:
+            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                             env=dict(os.environ, PATH=tool_path()))
+        finally:
+            log.close()
+        for _ in range(50):
+            if _server_up(args.port):
+                break
+            time.sleep(0.1)
+        else:
+            print(f"The server didn't start. See {home_dir() / 'server.log'}")
+            return 1
+        print(f"{APP_NAME} started on {url}")
+    else:
+        if _server_is_older(args.port):
+            port_note = "" if args.port == DEFAULT_PORT else f" --port {args.port}"
+            print(f"The {APP_NAME} server already running on port {args.port} was started from older code than the "
+                  f"files on disk, so it lacks the bubble page and the newer fixes. Run `python3 lurch.py quit{port_note}`, "
+                  f"then run the same command again.")
+            return 1
+        print(f"{APP_NAME} is already running on {url}")
+        if args.auto_mode:
+            print("It was already running, so --auto-mode changed nothing. Use the Auto mode box under Safety on the "
+                  "page, or run `lurch.py quit` and start it again.")
+        try:
+            backend = (http_json(url + "voice/health", timeout=2) or {}).get("backend")
+        except Exception:
+            backend = None
+        if backend == "dry-run" and not args.dry_run:
+            print("It is in practice mode: nothing on the screen is really pressed. For the real thing, run "
+                  "`lurch.py quit`, then `lurch.py app` again.")
+        elif backend and backend != "dry-run" and args.dry_run:
+            print("It is the real thing, not practice mode. For practice, run `lurch.py quit`, then "
+                  "`lurch.py app --dry-run`.")
+    if not args.no_open:
+        opener = shutil.which("open")
+        if opener:
+            subprocess.run([opener, url], capture_output=True, timeout=10)
+        else:
+            import webbrowser
+            webbrowser.open(url)
+    return 0
+
+
+def overlay_sources() -> list[Path]:
+    folder = Path(__file__).resolve().parent / "overlay"
+    return [folder / "LurchOverlay.swift", folder / "Info.plist"]
+
+
+def build_overlay(out: Path | None = None) -> tuple[Path | None, str]:
+    """Compile the bubble with swiftc when its program is missing or older than its source.
+    Returns (the program, "") or (None, why not). The program lives in this app's own folder."""
+    source, plist = overlay_sources()
+    out = out or (home_dir() / "bubble" / "lurch-overlay")
+    if not source.exists() or not plist.exists():
+        return None, "The overlay folder isn't next to lurch.py."
+    if out.exists() and out.stat().st_mtime >= max(source.stat().st_mtime, plist.stat().st_mtime):
+        return out, ""
+    swiftc = shutil.which("swiftc")
+    if not swiftc:
+        return None, "swiftc isn't installed. Install Xcode's command line tools: xcode-select --install"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = subprocess.run([swiftc, "-O", str(source), "-o", str(out), "-Xlinker", "-sectcreate",
+                               "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", str(plist)],
+                              capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"swiftc didn't finish ({exc})."
+    if proc.returncode != 0:
+        return None, "swiftc couldn't build the bubble:\n" + (proc.stderr or proc.stdout)[-1500:]
+    return out, ""
+
+
+def cmd_bubble(args) -> int:
+    """One command: build the bubble if needed, start the server if needed, and show the bubble."""
+    program, problem = build_overlay()
+    if not program:
+        print(problem)
+        return 1
+    if args.build_only:
+        print(f"The bubble is built: {program}")
+        return 0
+    started = cmd_app(argparse.Namespace(port=args.port, dry_run=args.dry_run, no_open=True,
+                                         auto_mode=args.auto_mode))
+    if started:
+        return started
+    shortcut = Settings()["shortcut"]
+    print(f"The bubble is up. Press {shortcut.replace('ctrl', 'Control').replace('option', 'Option').replace('+', ' + ')} to open it and start listening.")
+    print("Press Ctrl+C here to close the bubble. The server keeps running until: python3 lurch.py quit")
+    child = subprocess.Popen([str(program), str(args.port), "--shortcut", shortcut], stdin=subprocess.DEVNULL)
+    try:
+        while child.poll() is None:
+            time.sleep(1.0)
+            if not _server_up(args.port):
+                print(f"{APP_NAME}'s server stopped, so the bubble closes too.")
+                break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+    return 0
+
+
+AGENT_LABEL = IDENTITY["bundle_id"] + ".server"
+OLD_AGENT_LABEL = "com.tarsvoice.server"            # the login item under the app's earlier name
+
+
+def agent_plist(port: int) -> str:
+    """A LaunchAgent that starts the server at login and brings it back if it stops."""
+    def tag(text: str) -> str:
+        return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+    argv = [sys.executable, str(Path(__file__).resolve()), "serve", "--port", str(port)]
+    args_xml = "\n".join(f"    <string>{tag(a)}</string>" for a in argv)
+    log = tag(str(home_dir() / "server.log"))
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{AGENT_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+{args_xml}
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>{tag(tool_path())}</string></dict>
+  <key>StandardOutPath</key><string>{log}</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+</dict>
+</plist>
+"""
+
+
+def cmd_autostart(args) -> int:
+    """Start the server at login, or stop doing that. Changes one file in ~/Library/LaunchAgents."""
+    chosen = from_env("AGENTS")
+    folder = Path(chosen or (Path.home() / "Library" / "LaunchAgents"))
+    path, old = folder / f"{AGENT_LABEL}.plist", folder / f"{OLD_AGENT_LABEL}.plist"
+    # launchd reads only the real folder; a job loaded from another one would run with the owner's own settings
+    launchctl = None if chosen else shutil.which("launchctl")
+    domain = f"gui/{os.getuid()}"
+
+    def remove(file: Path) -> None:
+        if launchctl:
+            subprocess.run([launchctl, "bootout", f"{domain}/{file.stem}"], capture_output=True, timeout=20)
+        file.unlink(missing_ok=True)
+
+    if args.state == "status":
+        on = next((file for file in (path, old) if file.exists()), None)
+        print(f"Start at login is {'on' if on else 'off'}." + (f" ({on})" if on else ""))
+        return 0
+    if old.exists():
+        remove(old)
+    if args.state == "on":
+        folder.mkdir(parents=True, exist_ok=True)
+        path.write_text(agent_plist(args.port), encoding="utf-8")
+        if launchctl:
+            subprocess.run([launchctl, "bootout", f"{domain}/{AGENT_LABEL}"], capture_output=True, timeout=20)
+            done = subprocess.run([launchctl, "bootstrap", domain, str(path)], capture_output=True, text=True, timeout=20)
+            if done.returncode != 0:
+                print(f"Wrote {path}, but launchctl didn't load it: {(done.stderr or '').strip()[:200]}")
+                return 1
+        print(f"Start at login is on. ({path})" + ("" if launchctl else " It takes effect at your next login."))
+        return 0
+    remove(path)
+    print("Start at login is off.")
+    return 0
+
+
+def cmd_quit(args) -> int:
+    """Stop the server."""
+    try:
+        _post_sidecar(args.port, "/voice/quit", {})
+    except Exception:
+        print(f"{APP_NAME} isn't running.")
+        return 1
+    print(f"{APP_NAME} has quit.")
+    return 0
+
+
+def cmd_listen(args) -> int:
+    """Start listening through Handy, with the next thing you say taken as a command. Bind it to a hotkey."""
+    try:
+        res = _post_sidecar(args.port, "/voice/handy/listen", {}) or {}
+    except Exception:
+        print(f"{APP_NAME} isn't running.")
+        return 1
+    print("Listening." if res.get("ok") else res.get("error") or "Handy didn't answer.")
+    return 0 if res.get("ok") else 1
+
+
+def cmd_handy_hook(args) -> int:
+    """Handy runs this with each transcript on stdin and pastes whatever it prints."""
+    text = sys.stdin.read()
+    try:
+        res = _post_sidecar(args.port, "/voice/transcript", {"text": text}, timeout=3.0) or {}
+    except Exception:
+        res = {}
+    if not res.get("consume"):
+        sys.stdout.write(text)                # ordinary dictation: paste it as usual
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="lurch.py", description=f"{APP_NAME}: tell your Mac what to do, by voice or by typing.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("app", help="start it and open its page")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.add_argument("--dry-run", action="store_true", help="touch nothing on screen")
+    p.add_argument("--no-open", action="store_true", help="start the server but open no page")
+    p.add_argument("--auto-mode", choices=["on", "off"], help="set auto mode as it starts (off: every step asks)")
+    p.set_defaults(fn=cmd_app)
+    p = sub.add_parser("bubble", help="start the server and the bubble at the top of the screen, with its shortcut")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.add_argument("--dry-run", action="store_true", help="touch nothing on screen")
+    p.add_argument("--auto-mode", choices=["on", "off"], help="set auto mode as it starts (off: every step asks)")
+    p.add_argument("--build-only", action="store_true", help="build the bubble and stop")
+    p.set_defaults(fn=cmd_bubble)
+    p = sub.add_parser("serve", help="run the server only")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.add_argument("--dry-run", action="store_true", help="touch nothing on screen")
+    p.add_argument("--auto-mode", choices=["on", "off"], help="set auto mode as it starts (off: every step asks)")
+    p.set_defaults(fn=cmd_serve)
+    p = sub.add_parser("autostart", help="start at login, or not")
+    p.add_argument("state", choices=["on", "off", "status"])
+    p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.set_defaults(fn=cmd_autostart)
+    p = sub.add_parser("listen", help="start listening through Handy")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.set_defaults(fn=cmd_listen)
+    p = sub.add_parser("quit", help="stop the server")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.set_defaults(fn=cmd_quit)
+    p = sub.add_parser("run", help="one command in the terminal")
+    p.add_argument("text")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=cmd_run)
+    sub.add_parser("models", help="list local models").set_defaults(fn=cmd_models)
+    sub.add_parser("doctor", help="check what this Mac has").set_defaults(fn=cmd_doctor)
+    sub.add_parser("stats", help="how each model and voice path has done so far").set_defaults(fn=cmd_stats)
+    p = sub.add_parser("bench", help="try local models on a pretend screen")
+    p.add_argument("--model", action="append", help="a model to try, like ollama:gemma4:12b (repeatable)")
+    p.add_argument("--all", action="store_true", help="try every model being served")
+    p.add_argument("--pick", action="store_true", help="then use the best one from now on")
+    p.add_argument("--json", action="store_true", help="print the results as JSON")
+    p.add_argument("--timeout", type=float, default=240.0, help="seconds allowed per job")
+    p.set_defaults(fn=cmd_bench)
+    sub.add_parser("token", help="print the sidecar token").set_defaults(
+        fn=lambda a: print(load_token()) or 0)
+    p = sub.add_parser("stop", help="stop the running command")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.set_defaults(fn=cmd_stop)
+    p = sub.add_parser("handy-hook", help="Handy's transcription hook")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.set_defaults(fn=cmd_handy_hook)
+    p = sub.add_parser("mcp", help="screen tools for Claude Code or Codex")
+    p.add_argument("--sidecar", default=f"http://127.0.0.1:{DEFAULT_PORT}")
+    p.add_argument("--run", default=None, help="serve one run only (used by this app itself)")
+    p.set_defaults(fn=lambda a: mcp_main(a.sidecar, a.run))
+    args = parser.parse_args(argv)
+    return args.fn(args) or 0
+
+
+if __name__ == "__main__":
+    RUN_AS_PROGRAM = True
+    sys.exit(main())
