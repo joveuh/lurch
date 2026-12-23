@@ -1195,6 +1195,7 @@ def needs_click(args: dict, element_label: str | None, reasons: str) -> bool:
 
 class ToolError(Exception):
     """A screen tool failed. The text goes back to the model."""
+    detail = ""                                 # more about it, for the log alone
 
 
 class Unconfirmed(ToolError):
@@ -2352,16 +2353,7 @@ class PeekabooBackend(Backend):
         if tool == "click":
             self._click(args, fresh)
         elif tool == "type_text":
-            argv = self._fill("type_text")
-            if fresh and self._takes("type", "--snapshot"):
-                argv += fresh
-            else:
-                argv += self._fill("type_global")      # no snapshot to name the target, so type into what is in front
-            if self._takes("type", "--input-strategy"):
-                argv += self._fill("type_keys")
-            if self._takes("type", "--accept-dispatched"):
-                argv += self._fill("type_accept")
-            self._action(argv, tail=self._fill_tail(str(args.get("text", ""))))
+            self._type(str(args.get("text", "")), fresh)
             if args.get("press_return"):       # its own key press: `type` has no flag for it on every version
                 if self.should_stop():
                     raise Stopped()
@@ -2470,6 +2462,38 @@ class PeekabooBackend(Backend):
         return f"No app is called {said}. " + (f"{best} sounds most like it." if best and alike(best) >= 0.65
                                                else f"These are open: {', '.join(running)}.")
 
+    # what Peekaboo says when it can't tell that the keyboard is in the window of the look, and so typed nothing
+    NOT_TYPED_RE = re.compile(r"keyboard focus is not on the target window|outside the exact target window|"
+                              r"focused element frame changed|target window could not be verified", re.I)
+
+    def _type(self, text: str, fresh: list[str]):
+        """Type into the window of the latest look. Peekaboo won't when the middle of the text field lies outside that
+        window, as it does in a long note, or when the app is slow to answer it: on 2026-12-23, 4 of 4 tries in Notes
+        failed. If the window is still in front, the letters then go out the way Return does, as plain key presses."""
+        how, tail = [], self._fill_tail(text)
+        if self._takes("type", "--input-strategy"):
+            how += self._fill("type_keys")
+        if self._takes("type", "--accept-dispatched"):
+            how += self._fill("type_accept")
+        if fresh and self._takes("type", "--snapshot"):
+            try:
+                return self._action(self._fill("type_text") + fresh + how, tail=tail)
+            except ToolError as exc:
+                some = isinstance(exc, Unconfirmed) or "indeterminate" in str(exc)      # some letters may have gone out
+                if some or not self.NOT_TYPED_RE.search(str(exc)):
+                    raise
+            if not self._still_in_front():
+                raise ToolError("I can't tell whether the keyboard is still in that window, so nothing was typed. "
+                                "Call see, click the text field, then type.")
+        self._action(self._fill("type_text") + self._fill("type_global") + how, tail=tail)
+
+    def _still_in_front(self) -> bool:
+        """Whether the window of the latest look is the one in front now, in the app that is in front."""
+        pid = self._process[0]
+        self.forget_front()
+        self.front_app()                        # reads which process is in front
+        return bool(pid) and self._process[0] == pid and near(front_frame(pid), self._window)
+
     # what Peekaboo says when an element can't be pressed through macOS, and so nothing was
     NOT_PRESSED_RE = re.compile(r"no pressable accessibility element|did not report AXFocused=true", re.I)
 
@@ -2505,7 +2529,9 @@ class PeekabooBackend(Backend):
                 time.sleep(0.02)
                 point, over = self._aim(frame)
             if not point:
-                raise ToolError(self._in_the_way(frame, over))
+                refusal = ToolError(self._in_the_way(frame, over))
+                refusal.detail = self._what_was_there(frame)
+                raise refusal
             self._send_pointer("click_mouse", point)
         except ToolError as exc:
             if isinstance(exc, Unconfirmed) or isinstance(exc.__context__, subprocess.TimeoutExpired):
@@ -2571,16 +2597,24 @@ class PeekabooBackend(Backend):
         """(a point where a click lands on what has this frame, None), or (None, the process whose window lies over
         it). A link that runs over 2 lines, or that something covers in part, has its middle elsewhere, so 5 points
         are tried. A frame with no size is a point by itself."""
-        pid, over = self._process[0], None
+        pid, over, self._met = self._process[0], None, []
         left, top, wide, high = target = self._shown(frame)
         for across, down in (self.AIMS if wide else self.AIMS[:1]) if pid else ():
             point = (left + wide * across, top + high * down)
             owner = on_top(point)
             if owner != pid:
                 over = over or owner
-            elif self._was_judged(target, at_point(pid, point)):
+                continue
+            found = at_point(pid, point)
+            if self._was_judged(target, found):
                 return point, None
+            self._met = self._met or found
         return None, over
+
+    def _what_was_there(self, frame) -> str:
+        """For the log: the frame a click was meant for, then the kind and frame of what is there now. No names."""
+        rows = [("meant", self._shown(frame)), *self._met[:3]]
+        return "; ".join(f"{role or 'no kind'} {[round(n) for n in at] if at else 'no frame'}" for role, at in rows)
 
     def _was_judged(self, target, found: list[tuple]) -> bool:
         """Whether a click that lands on this presses what the safety check judged: the element that was meant, or the
@@ -3267,6 +3301,7 @@ class Run:
         self.steps: list[dict] = []                  # what was done, so it can be saved and done again
         self.last_tool = time.time()
         self.in_tool = 0
+        self.target = ""                             # what the step that is being done is aimed at, for the log
         self.from_here = False
         self.home_app: str | None = None             # this app's own window, when the command was given there
         self.away = False
@@ -3801,6 +3836,7 @@ class ScreenTools:
             return {"text": f"There is no tool called {name}. The tools are: {', '.join(sorted(TOOL_NAMES))}.",
                     "image": None, "is_error": True}
         try:
+            run.target = ""
             args = self._clean_args(name, args)
             nudge = self._repeat_check(run, name, args)
             if nudge:
@@ -3849,12 +3885,12 @@ class ScreenTools:
                 return {"text": seen["text"], "image": seen.get("image"), "is_error": False, "screen": True}
             return self._act(run, name, args)
         except MissingPermission as exc:
-            self.hub.log(run, name, "", f"failed: {exc} [{exc.detail}]")
+            self.hub.log(run, name, run.target, f"failed: {exc} [{exc.detail}]")
             if run.via == "mcp":                 # an outside agent has no card to read: it tells its owner itself
                 return {"text": str(exc), "image": None, "is_error": True}
             raise GiveUp(str(exc)) from None
         except ToolError as exc:
-            self.hub.log(run, name, "", f"failed: {exc}")
+            self.hub.log(run, name, run.target, f"failed: {exc}" + (f" [{exc.detail}]" if exc.detail else ""))
             return {"text": str(exc), "image": None, "is_error": True, "acted": isinstance(exc, Unconfirmed)}
 
     def _front(self, fresh: bool = False) -> str | None:
@@ -4214,7 +4250,7 @@ class ScreenTools:
         if run.focus == "secret" and (name == "type_text" or combo in PASTE_HOTKEYS):
             return no("That is a password or card field, and nothing is typed or pasted there for the owner. "
                       "Call ask_user to have the owner type it, then go on.", "refused", "a password field")
-        target = self._target(name, args, front, label)
+        target = run.target = self._target(name, args, front, label)
 
         judge = dict(settings=self.settings, front_app=front, element_label=label, element_role=role,
                      focus=run.focus, secret_on_screen=run.secret_on_screen, typed_before=run.typed_run)

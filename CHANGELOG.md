@@ -28,6 +28,8 @@ No version of Lurch has been released yet. The number in the code is 0.2.0. The 
 - The bubble shows a whole answer. A long one grows its card to about 12 lines, and the rest scrolls inside it. Before, an answer was cut after 240 characters and ended in " ...", with no way to read the rest in the bubble. A Go card for a long text now shows all of that text the same way. The app window shows it whole too
 - Lurch starts right away on a Mac that is slow to look up names. Before, its server looked up the name of its own address each time it started. On such a Mac that took 30 seconds, and the app gave up after 20.
 - A command no longer gets lost while the Mac is busy. Before, only 5 connections could wait at Lurch's server, macOS refused the next one, and the page said nothing.
+- Lurch types in a long note. Before, typing in Notes failed when the middle of the text lay outside the window, because Peekaboo refuses that, and it failed when Notes was slow to answer. Now Lurch makes sure that the same window is still in front and sends plain key presses.
+- A step that failed names in `actions.log` what it was aimed at, and a click that Lurch held back says what kind of thing was at that place, without its name. Before, that part was empty.
 - A task from the Terminal stops when nobody can answer its question. Before, it ended in a Python error.
 - The About window has a link to Lurch's page on GitHub.
 - Lurch clicks and scrolls inside web pages in Chrome, Brave, Edge and apps built on the same engine. It moves your mouse pointer there and clicks, and before a scroll it moves the pointer over the page. Before, it could read those pages, but its clicks and scrolls did nothing in them.

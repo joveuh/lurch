@@ -174,6 +174,14 @@ class Clicks(Screen):
                          "is now. If the new list still has it there, click its place in the picture with x and y.")
         self.assertEqual(self.mac.sent, [])
 
+    def test_the_log_hears_what_is_there_now(self):
+        self.mac._frames["b1"] = [360, 505, 80, 90]             # Send has come to that place, in its row
+        with self.assertRaises(tv.ToolError) as caught:
+            self.mac.act("click", {"on": "b1"})
+        self.assertEqual(caught.exception.detail, "meant [360, 505, 80, 90]; AXButton [350, 520, 100, 60]; "
+                                                  "AXGroup [100, 500, 600, 100]")
+        self.assertNotIn("AXButton", str(caught.exception))     # which is what the model reads
+
     def test_a_click_on_a_row_never_lands_on_a_button_in_it(self):
         self.mac.act("click", {"on": "row"})
         self.assertEqual([argv[2] for argv in self.mac.sent], ["220,525"])              # beside Send, not on it
