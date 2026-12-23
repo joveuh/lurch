@@ -17,9 +17,10 @@ It can:
 
 - Open an app or a web address, close a window, click buttons and links, choose menu items, scroll, press keys and type text.
 - Work in a web page: it lists the page's buttons, links and fields and presses them, in Chrome, Brave, Edge and Arc and in apps built on the same engine, such as Claude, Slack and VS Code. Those apps list nothing inside a page until a program asks, so Lurch asks the app in front before each look. They also let no program press what is on that list, so Lurch moves your mouse pointer there and clicks. Leave the mouse alone while it does.
-- Do a task with several steps, such as "open Notes, make a new note and type my shopping list".
-- Take another sentence while it works, such as "make it bold".
+- Do a task with several steps, such as "open Notes, make a new note and type milk, eggs and bread".
+- Listen while it works, so you can add to the task, change your mind, ask a question, or say "wait a minute".
 - Remember the conversation, so "do the same for the next person" or "go on" makes sense.
+- Work on more than 1 screen, such as "move this window to my other screen".
 - Run a plain command such as "open Safari" or "go to example.com" with no AI model at all.
 - Work with a model on your own Mac, or with Claude.
 
@@ -28,7 +29,7 @@ It can't:
 - **Promise to get it right.** AI models misread screens and press the wrong thing. Watch it, and start with tasks you can undo.
 - Be sure of something it can't read by name. Games, drawings and some apps show macOS no names for their buttons. Lurch can click a spot in the picture there, and waits for your Go when nothing under the spot has a name.
 - Type a password or a card number, or look inside a password manager. It asks you to do that part.
-- Hold a spoken conversation. It can read its answers aloud, and that is all.
+- Answer out loud, unless you switch that on in the settings, under Voice. It writes its answers in the bubble.
 - Work on anything but a Mac.
 
 Lurch is new. It has been built and used on 1 Mac, with an Apple chip and macOS 27. Its tests cover the safety checks, the pages and the talk with each model, and they use a pretend screen. Looking at a real screen and opening apps have worked. In a test page in Brave, every click, typed word and scroll arrived, each exactly once, and so did a click on a spot in the picture. Other browsers haven't been tried that way yet. **A task of several steps, done by a model on a real screen from start to finish, has not been confirmed yet.** Start in [practice mode](#practice-mode).

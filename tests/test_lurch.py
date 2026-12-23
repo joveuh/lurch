@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -1591,6 +1592,21 @@ class HttpTests(Base):
         self.addCleanup(server.server_close)
         self.assertEqual(server.server_name, "127.0.0.1")
 
+    def test_a_server_that_is_busy_for_a_moment_refuses_no_page(self):
+        """macOS refuses a connection when the queue is full, and the command in it was lost without a word."""
+        server = tv.serve(tv.Engine(settings=self.settings, backend=self.backend, port=0))      # it takes none yet
+        self.addCleanup(server.server_close)
+        pages = [socket.socket() for _ in range(40)]
+        for page in pages:
+            self.addCleanup(page.close)
+            page.connect(server.server_address)
+            page.sendall(b"GET /voice/health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        for page in pages:
+            page.settimeout(30)
+            self.assertIn(b" 200 ", page.recv(20))
+
     def test_a_client_that_hung_up_is_not_logged_as_a_fault(self):
         for fault, logged in ((BrokenPipeError(32, "Broken pipe"), False), (ConnectionResetError(), False),
                               (ValueError("a real one"), True)):
@@ -1687,6 +1703,15 @@ class HttpTests(Base):
         out = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(out.stdout.strip(), "Stopped.")
         self.wait_done()
+
+    def test_a_task_from_the_terminal_stops_when_nobody_can_answer_its_question(self):
+        script = str(Path(tv.__file__).resolve())
+        env = dict(os.environ, LURCH_HOME=os.path.join(self.tmp, "no-model"))
+        out = subprocess.run([sys.executable, script, "run", "click Send", "--dry-run"], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual((out.returncode, out.stderr), (0, ""))
+        self.assertIn("[y/N]", out.stdout)
+        self.assertTrue(out.stdout.endswith("\nStopped.\n"), out.stdout)
 
     def test_settings_and_models_over_http(self):
         status, body, _ = self.http("POST", "/voice/settings", {"auto_mode": False, "source": "claude"})

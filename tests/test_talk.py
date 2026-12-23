@@ -340,7 +340,8 @@ class NegativePlaces(unittest.TestCase):
         frame = [-1700, -150, 80, 40]
         mac._window, mac._frames = [-1800, -200, 1000, 800], {"far": frame}
         mac.screen = [window(BRAVE, mac._window, far=("AXButton", frame))]
-        with mock.patch.object(tv, "on_top", mac.on_top), mock.patch.object(tv, "at_point", mac.at_point):
+        with mock.patch.object(tv, "on_top", mac.on_top), mock.patch.object(tv, "at_point", mac.at_point), \
+                mock.patch.object(tv, "built_on_chromium", return_value=True):      # on a Mac without Brave too
             mac.act("click", {"on": "far"})
         click = next(a for a in mac.sent if a[0] == "click")
         self.assertIn("--at=-1660,-130", click)

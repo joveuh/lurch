@@ -7209,7 +7209,10 @@ def make_handler(engine: Engine, web_dir: Path):
 
 class LocalServer(ThreadingHTTPServer):
     """Python's web server without the 1 step that can hang: looking up the name of 127.0.0.1 as it starts.
-    Nothing uses that name, and on some Macs the lookup takes 30 seconds in every new process."""
+    Nothing uses that name, and on some Macs the lookup takes 30 seconds in every new process.
+    More connections can wait here too. Python lets 5 wait and macOS refuses the 6th, so on a busy Mac a page that
+    opens several at once could lose a command."""
+    request_queue_size = 128                      # the most that macOS allows
 
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
@@ -7409,7 +7412,7 @@ def cmd_run(args) -> int:
                         mark = "!!" if card["kind"] == "error" else "=>"
                         print(f"  {mark} {card['more'] or card['text']}")
                 break
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):       # Control + C, or a question with nobody there to answer it
         engine.stop()
         print("\nStopped.")
     server.shutdown()
