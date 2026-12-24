@@ -163,9 +163,12 @@ class GateTests(Base):
 
     def test_the_time_cap_asks_even_before_a_look(self):
         asked = self.auto_answer("go")
-        self.model.script = [call("see"), say("ok")]
+
+        def slow(_):                            # the time is over when the model's first answer comes
+            self.hub.run.cap_deadline = time.time() - 1
+            return call("see")
+        self.model.script = [slow, say("ok")]
         self.engine.start("go")
-        self.hub.run.cap_deadline = time.time() - 1
         self.wait_done()
         self.assertEqual(asked[0]["text"], "This command has run over 5 minutes. Go on?")
 
@@ -1477,10 +1480,12 @@ class CommandLineTests(Base):
         self.assertIn("qwen-test", self.cli("models").stdout)
 
     def test_one_command_in_the_terminal(self):
-        self.model.script = [call("see"), call("scroll", direction="down"), say("Scrolled down.")]
-        out = self.cli("run", "scroll down and tell me", "--dry-run")
-        self.assertIn("=> Scrolled down.", out.stdout)
-        self.assertIn(".. Scrolling down in Notes", out.stdout)
+        """The step lasts a second, as one on a real screen can. A practice scroll is over in 0.02 seconds, and the terminal
+        prints the step Lurch is on, so a busy Mac printed nothing for it."""
+        self.model.script = [call("see"), call("wait", seconds=1), say("The page is there.")]
+        out = self.cli("run", "wait for the page and tell me", "--dry-run")
+        self.assertIn("=> The page is there.", out.stdout)
+        self.assertIn(".. Waiting for the screen", out.stdout)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ No version of Lurch has been released yet. The number in the code is 0.2.0. The 
 
 ### 2026-12-24
 
+- Typing in a search box or an address bar takes the place of what it held. Before, a second search word landed behind the first and the shop searched for both, and Lurch then asked for a Go to mend it. In any other field of 1 line, Lurch's text still goes in at the cursor and the tool's answer tells the model what the field held before. In a text area or a document nothing is ever replaced. A model can keep what a search box holds with `add` on `type_text`. A plain command such as "type hello" types at the cursor, as before. Not tried on a real screen yet.
 - A long task goes on by itself. In a task you gave, Lurch passes 40 steps or 5 minutes while its last steps still bring a new note, new text on the screen or a new page. It asks "Go on?" when the last 10 brought nothing new, and at 400 steps or 60 minutes (`max_total_actions` and `max_total_minutes`, new in `settings.json`). The card says how many notes it saved, and "yes" goes on. Before, a job of 193 posts stopped at the card after 40 steps. A task from an outside agent, a script or another web page asks where it did before.
 - "What did you note?", "read me your notes" and "show me the notes you took" read Lurch's own notes. "Show me my notes" does too and says that Apple's Notes is a different place. Before, it opened Apple's Notes. "Open my Notes app" opens Apple's.
 

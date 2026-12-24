@@ -767,6 +767,7 @@ class TheOwnersClipboard(Shared):
         def slow(*_):
             self.mac.board.write([])
             threading.Timer(0.04, lambda: setattr(self.mac.board, "held", Board.of("the page's"))).start()
+        self.mac.COPY_WAIT = 10                 # the wait ends when the words are there; a busy Mac can bring them late
         with mock.patch.object(self.mac, "_click", side_effect=slow):
             self.assertIn("is yours", self.mac.act("click", {"on": "b1", "clipboard": "copies"}))
         self.assertEqual((self.mac.board.words(), self.mac._clip), ("the owner's", Board.of("the page's")))
@@ -956,14 +957,14 @@ class TheOwnersHands(unittest.TestCase):
             self.assertFalse(hands.acted_since(start - 1, "keys"))
 
     def test_what_gave_the_command_doesnt_count(self):
-        with mock.patch.object(tv, "seconds_since", return_value=0.01):
+        now = [1000.0]                          # a clock of the test's own: a busy Mac takes longer than these moments
+        with mock.patch.object(tv.time, "time", lambda: now[0]), mock.patch.object(tv, "seconds_since", return_value=0.01):
             hands = tv.Hands()
-            time.sleep(0.02)
             hands.begin()
             with mock.patch.object(tv, "seconds_since", return_value=0.05):
                 self.assertFalse(hands.busy(1.0))
             self.assertFalse(hands.busy(1.0))
-            time.sleep(0.03)
+            now[0] += 0.03
             self.assertTrue(hands.busy(1.0))
 
     def test_a_mac_that_wont_say_counts_as_nobody_there(self):

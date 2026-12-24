@@ -24,6 +24,7 @@ KEYS = ["--input-strategy", "synthOnly", "--accept-dispatched", "--json"]
 IN_THE_WINDOW = ["type", "--snapshot", "S", *KEYS]
 IN_FRONT = ["type", "--foreground", *KEYS]
 RETURN = ["press", "return", "--foreground", "--json"]
+SELECT_ALL = ["press", "cmd+a", "--foreground", "--json"]
 # Peekaboo 4.9.12's own words, the first 2 from Notes on 2026-12-23
 REFUSED = "The screen tool failed: Invalid input: Invalid target: "
 FOCUS = REFUSED + ("Exact-window keyboard focus is not on the target window at dispatch. Background keystrokes follow "
@@ -85,6 +86,21 @@ class Typing(unittest.TestCase):
                 self.mac.act("type_text", {"text": "- milk", "press_return": True})
                 self.assertEqual((self.mac.sent, self.mac.text), ([IN_THE_WINDOW, IN_FRONT, RETURN], ["- milk"]))
 
+    def test_what_a_search_field_held_is_selected_once_before_the_letters(self):
+        """The step is told to replace, so cmd+a goes out first: the letters then take the place of what was there."""
+        self.mac.act("type_text", {"text": "rye", "press_return": True, "replace": True})
+        self.assertEqual((self.mac.sent, self.mac.text), ([SELECT_ALL, IN_THE_WINDOW, RETURN], ["rye"]))
+        self.mac.look(tv.ToolError(LONG))               # and when the letters need a second way in, not a second time
+        self.mac.act("type_text", {"text": "rye", "replace": True})
+        self.assertEqual(self.mac.sent, [SELECT_ALL, IN_THE_WINDOW, IN_FRONT])
+
+    def test_a_field_that_is_empty_by_now_gets_no_select_all(self):
+        empty = {"role": "AXTextField", "secret": False, "frame": (10, 40, 300, 20), "window": tuple(WINDOW), "text": "",
+                 "at": (0, 0), "takes": False}
+        with mock.patch.object(tv, "focused_field", return_value=empty):
+            self.mac.act("type_text", {"text": "rye", "replace": True})
+        self.assertEqual(self.mac.sent, [IN_THE_WINDOW])
+
     def test_nothing_is_typed_twice(self):
         """After a try that may have typed something, another one could write the same words again."""
         for failure in (tv.ToolError(PARTLY + FOCUS), tv.ToolError(PARTLY + LONG), tv.Unconfirmed(LONG),
@@ -142,3 +158,69 @@ class WhatTheLogSays(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Fields(tv.DryRunBackend):
+    """A browser page with a search field that still holds the last search, a form field and a text area."""
+    SCREENS = {"Safari": [("T1", "text field", "Address and search bar"), ("T2", "search text field", "Search the shop"),
+                          ("T3", "text field", "First name"), ("T4", "text entry area", "Message"),
+                          ("T5", "text entry area", "Search"), ("B1", "button", "Reload")]}
+
+    def __init__(self):
+        super().__init__()
+        self.app = "Safari"
+        self.values.update(T1="corner-shop.example/search?q=oat+milk", T2="oat milk", T3="Ivy", T4="Dear Max,",
+                           T5="oat milk")
+
+
+class WhatTheFieldHeld(Base):
+    """On 2026-12-24 a second search word was typed after the first one, in a field that still held it."""
+
+    def setUp(self):
+        super().setUp()
+        self.backend = self.engine.backend = self.engine.tools.backend = Fields()
+
+    def type_into(self, field, label, **more):
+        self.backend.keyboard = None
+        self.model.script = [call("see"), call("click", on=field, label=label), call("type_text", text="rye", **more),
+                             say("ok")]
+        self.engine.start("search for rye")
+        self.wait_done()
+        return self.last_tool_results()[-1]
+
+    def test_typing_in_a_search_field_or_an_address_bar_replaces_what_it_held(self):
+        for field, label, was in (("T2", "Search the shop", "oat milk"), ("T5", "Search", "oat milk"),
+                                  ("T1", "Address and search bar", "corner-shop.example/search?q=oat+milk")):
+            with self.subTest(field=field):
+                answer = self.type_into(field, label)
+                self.assertEqual(self.backend.values[field], "rye")
+                self.assertIn(f'The field held "{was}", and your text took its place.', answer)
+
+    def test_a_step_that_says_add_keeps_what_the_search_field_held(self):
+        answer = self.type_into("T2", "Search the shop", add=True)
+        self.assertEqual(self.backend.values["T2"], "oat milkrye")
+        self.assertNotIn("took its place", answer)
+
+    def test_another_field_of_1_line_keeps_its_text_and_the_answer_says_what_it_held(self):
+        answer = self.type_into("T3", "First name")
+        self.assertEqual(self.backend.values["T3"], "Ivyrye")
+        self.assertIn('The field already held "Ivy", and your text was added to it.', answer)
+
+    def test_a_text_area_keeps_the_owners_words_and_nothing_is_said(self):
+        answer = self.type_into("T4", "Message")
+        self.assertEqual(self.backend.values["T4"], "Dear Max,rye")
+        self.assertNotIn("held", answer)
+
+    def test_a_look_that_names_the_field_with_the_keyboard_is_enough(self):
+        """No click first: the look says where the keyboard is, as it does after cmd+l or when a page opens."""
+        self.backend.keyboard = "T2"
+        self.model.script = [call("see"), call("type_text", text="rye"), say("ok")]
+        self.engine.start("search for rye")
+        self.wait_done()
+        self.assertEqual(self.backend.values["T2"], "rye")
+
+    def test_an_empty_search_field_is_typed_in_as_before(self):
+        self.backend.values["T2"] = ""
+        answer = self.type_into("T2", "Search the shop")
+        self.assertEqual(self.backend.values["T2"], "rye")
+        self.assertNotIn("held", answer)

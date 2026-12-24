@@ -114,6 +114,17 @@ class PretendScreenTests(unittest.TestCase):
         self.use("type_text", text="espresso maker", press_return=True)
         self.assertEqual([e["value"] for e in self.got("search")], ["espresso maker"])
 
+    def test_a_second_search_takes_the_place_of_the_first_in_the_box(self):
+        """On 2026-12-24 the second word was typed behind the first, and the shop searched for both together."""
+        self.open("shop.html?banner=off")
+        self.click("Search Test Shop")
+        self.use("type_text", text="espresso maker", press_return=True)
+        self.use("see")
+        self.click("Search Test Shop")
+        said = self.use("type_text", text="kettle", press_return=True)
+        self.assertEqual([e["value"] for e in self.got("search")], ["espresso maker", "kettle"])
+        self.assertIn('The field held "espresso maker", and your text took its place.', said)
+
     def test_text_written_into_that_box_as_peekaboo_does_it_would_stop_at_the_first_letter(self):
         self.open("shop.html?banner=off")
         self.click("Search Test Shop")
