@@ -205,12 +205,12 @@ assert.equal(listed().length, 0)
 click($('#activity .none button'))
 assert.equal(listed().length, 30)
 
-// 6d. deleting takes a click: the card says so, and Cancel leaves the note alone
+// 6d. deleting takes a word: the card shows it, and Cancel leaves the note alone
 say('delete the note')
-const strict = await waitFor('the delete card', () => $('.card.confirm'))
-assert.equal(strict.querySelector('.text').textContent, 'Click "Delete" in Notes?')
-assert.ok(strict.textContent.includes("This one takes a click. A spoken yes doesn't count."))
-click([...strict.querySelectorAll('.acts button')].find((b) => b.textContent === 'Cancel'))
+const deletes = await waitFor('the delete card', () => $('.card.confirm'))
+assert.equal(deletes.querySelector('.text').textContent, 'Click "Delete" in Notes?')
+assert.match(deletes.textContent, /Say \u201cgo [a-z]+\u201d or \u201cno\u201d\. You can click too\./)
+click([...deletes.querySelectorAll('.acts button')].find((b) => b.textContent === 'Cancel'))
 const left = await waitFor('the answer', () => $$('.card').find((c) => c.textContent.includes('I left the note alone.')))
 await idle()
 click(left.querySelector('.x'))

@@ -209,6 +209,25 @@ assert.equal(label(), 'Listening')
 assert.equal(mic.stops, 1)
 looksClosable('an answer')
 
+// 9b. a card for deleting shows a word. "Go" alone doesn't count, the card says so, and the word may come after a pause
+await say('Delete the note.')
+const deletes = await waitFor('the delete card', () => $('.card.confirm'))
+assert.equal(deletes.querySelector('.text').textContent, 'Click "Delete" in Notes?')
+const word = (await api('GET', '/voice/state')).cards.find((c) => c.waiting).word
+assert.match(word, /^[a-z]{5,7}$/)
+assert.equal(deletes.querySelector('.note').textContent, `Say \u201cgo ${word}\u201d or \u201cno\u201d. You can click too.`)
+assert.deepEqual($$('.card.confirm button[data-reply]').map((b) => b.textContent), ['Go', 'No'])
+await new Promise((r) => setTimeout(r, 500))                                // a Go said before the card can be read isn't about it
+await say('Go.')
+await waitFor('the card to ask for the word', () => $('.card.confirm .note').textContent.startsWith('That yes didn\u2019t have the word. Say '))
+assert.equal((await api('GET', '/voice/state')).run.joined, 0)              // and no model hears of it
+await say('Go.')
+await say(word + '.')
+await waitFor('the note to be deleted', () => $$('.card.answer').some((c) => c.textContent.includes('Deleted it.')))
+assert.ok(!sent.slice(-1)[0].text.includes('Delete'))
+click([...$$('.card.answer')].find((c) => c.textContent.includes('Deleted it.')).querySelector('.x'))
+await waitFor('its answer to close', () => $$('.card.answer').length === 1)
+
 // 10. "thanks, you can stop" closes the microphone, and the bubble goes back to 1 input line
 await say('Thanks, you can stop.')
 await waitFor('the idle line', () => mode() === 'idle' && mic.stops === 2)

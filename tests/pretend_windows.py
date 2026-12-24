@@ -80,7 +80,7 @@ class WindowsMac(tv.DryRunBackend):
         self.unsent -= 1
         w = self.shown_window()
         self.window = self.title_of(w) if w else self.app
-        return {**super().see(app), "frame": list(w["frame"]) if w else None}
+        return {**super().see(app), "frame": list(w["frame"]) if w else None, "number": w["id"] if w else None}
 
     def _to_front(self, w):
         w["docked"] = False

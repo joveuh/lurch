@@ -191,7 +191,8 @@ class Clicks(Screen):
 
     def test_nothing_is_clicked_when_macos_doesnt_say_what_is_there(self):
         for process, top in ((BRAVE, None), (None, None), (None, BRAVE)):
-            self.mac._process = (process, "/Applications/Brave Browser.app")
+            self.mac._work = {"id": None, "pid": process, "bundle": "/Applications/Brave Browser.app",
+                              "app": "Brave Browser", "title": "", "frame": WINDOW}
             with mock.patch.object(self.mac, "on_top", return_value=top):
                 self.assertIn("nothing was clicked", self.refusal("click", on="b1"))
                 self.assertIn("nothing was clicked", self.refusal("click", at=(140, 220)))
@@ -293,6 +294,7 @@ class Pointer(Screen):
                                                                ["scroll", "--direction", "down"]])     # already there
 
     def turns(self, **args) -> str:
+        self.mac.begin()                        # the window in front, at the size it has now
         self.mac.act("scroll", {"direction": "down", **args})
         sent = self.mac.sent[-1]
         return sent[sent.index("--amount") + 1]
@@ -318,7 +320,12 @@ class Pointer(Screen):
         self.assertEqual(self.mac.sent[0][:3], ["move", "--at", "500,630"])
         self.mac.sent, self.mac.screen[0]["frame"] = [], [0, 0, 1000, 900]
         self.mac.act("scroll", {"direction": "up"})
-        self.assertEqual([argv[0] for argv in self.mac.sent], ["scroll"])
+        self.assertEqual([argv[0] for argv in self.mac.sent], ["move", "scroll"])
+        self.assertEqual(self.mac.ways, [False, True, False])   # it covered the whole window, so it stepped aside
+        self.mac.sent, self.mac.screen[0]["pid"] = [], SLACK
+        self.assertIn("A window of Slack lies over your window, so nothing was scrolled.",
+                      self.refusal("scroll", direction="up"))
+        self.assertEqual(self.mac.sent, [])
 
     def test_only_the_owners_own_pointer_means_this_one(self):
         self.mac.mouse = (140, 220)
@@ -407,16 +414,16 @@ class WhatMacosSays(unittest.TestCase):
         cf.CFGetTypeID.side_effect = lambda value: isinstance(made[value - 1], str)
         cf.CFStringGetTypeID.return_value = True
         with mock.patch("ctypes.CDLL", side_effect=lambda path: ax if "ApplicationServices" in path else cf):
-            self.assertEqual(tv.on_top((140, 220)), BRAVE)
-            self.assertEqual(tv.at_point(BRAVE, (140, 220)),
+            self.assertEqual(scratch_home.REAL["on_top"]((140, 220)), BRAVE)
+            self.assertEqual(scratch_home.REAL["at_point"](BRAVE, (140, 220)),
                              [("AXLink", (100, 200, 80, 40)), ("AXWebArea", (0, 30, 1000, 800))])
         self.assertEqual(guesses, [])                           # the first answer was a guess, and 2 agreed after it
         self.assertEqual(sorted(c.args[0] for c in cf.CFRelease.call_args_list), list(range(1, len(made) + 1)))
 
     def test_no_answer_is_never_an_error(self):
         with mock.patch("ctypes.CDLL", side_effect=OSError("no such library")):
-            self.assertIsNone(tv.on_top((1, 1)))
-            self.assertEqual(tv.at_point(BRAVE, (1, 1)), [])
+            self.assertIsNone(scratch_home.REAL["on_top"]((1, 1)))
+            self.assertEqual(scratch_home.REAL["at_point"](BRAVE, (1, 1)), [])
             self.assertIsNone(tv.front_frame(BRAVE))
 
 

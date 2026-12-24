@@ -158,7 +158,7 @@ class GateTests(Base):
                              call("see"), call("wait", seconds=0), call("see"), say("never")]
         self.engine.start("look a lot")
         self.wait_done()
-        self.assertEqual(asked[0]["text"], "It has looked at the screen 3 times on this command. Go on?")
+        self.assertEqual(asked[0]["text"], "It has looked at the screen 3 times on this command. The last step showed nothing new. Go on?")
         self.assertEqual(self.hub.state()["run"]["state"], "stopped")
 
     def test_the_time_cap_asks_even_before_a_look(self):
@@ -796,7 +796,8 @@ class SpokenRepliesTests(Base):
         self.assertEqual(len(self.backend.calls), 2)
         self.assertEqual((self.log_lines()[-1]["outcome"], self.run_lines()[-1]["outcome"]), ("nobody answered", "error"))
         self.assertRegex(self.cards()[0]["text"], r"^Nobody answered for \S+ minutes, so I stopped\. I was asking: "
-                                                  r"2 actions so far on this command\. Go on\?$")
+                                                  r"2 actions so far on this command\. The last 2 steps showed nothing new\. Go on\? "
+                                                  r'Say "go on" and I carry on from there\.$')
 
     def test_a_plain_command_nobody_answers_ends_there_and_no_model_takes_it(self):
         self.hub.ANSWER_WAIT = 0.2
@@ -831,27 +832,27 @@ class SpokenRepliesTests(Base):
             self.engine.start("go", via="mic")
         self.assertEqual(self.backend.calls, [])
 
-    def test_paying_and_deleting_take_a_click_not_a_word(self):
+    def test_paying_and_deleting_take_the_cards_word(self):
         self.model.script = [call("see"), call("click", on="B3", label="Delete"), say("Deleted.")]
         self.engine.start("delete the note")
         card = self.wait_for(lambda: (self.cards("confirm") or [None])[0], what="a confirm card")
-        self.assertTrue(card["strict"])
+        self.assertTrue(card["word"])
         result = self.engine.start("go", via="mic")
-        self.assertEqual(result, {"needs_click": card["id"], "run_id": card["run_id"]})
+        self.assertEqual(result, {"needs_word": card["id"], "run_id": card["run_id"]})
         self.assertEqual(self.backend.calls, [])
-        self.assertEqual(self.hub.state()["status"], "This one needs a click on Go")
+        self.assertEqual(self.hub.state()["status"], "Say go and the word on the card")
         self.assertTrue(self.hub.answer(card["id"], "go"))                # the click
         self.wait_done()
         self.assertEqual([c[0] for c in self.backend.calls], ["click"])
 
-    def test_which_confirmations_are_strict(self):
-        for label, strict in (("Send", False), ("Submit", False), ("Pay $20", True), ("Buy now", True),
+    def test_which_cards_show_a_word(self):
+        for label, word in (("Send", False), ("Submit", False), ("Pay $20", True), ("Buy now", True),
                               ("Place order", True), ("Delete", True), ("Move to Trash", True), ("Post", False)):
             self.backend.SCREENS = {"Notes": [("B1", "button", label)]}
             self.model.script = [call("see"), call("click", on="B1", label=label), say("ok")]
             self.engine.start("go")
             card = self.wait_for(lambda: (self.cards("confirm") or [None])[0], what="a confirm card")
-            self.assertEqual(card["strict"], strict, label)
+            self.assertEqual(bool(card["word"]), word, label)
             self.hub.answer(card["id"], "cancel")
             self.wait_done()
 

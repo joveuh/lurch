@@ -18,10 +18,11 @@ const TURN = 200                                             // how far 1 turn o
 const SEARCH_HISTORY = ['espresso recipes near me', 'mail.example', 'maps.example', 'news.example']
 
 let view = { zoom: 1, windowX: 0, cover: null }
-let tabs = [], active = 0, clipboard = '', events = [], seq = 0
+let tabs = [], active = 0, clipboard = '', copies = 0, events = [], seq = 0
 const problems = []
 
 const tab = () => tabs[active]
+const copy = (text) => { clipboard = String(text); copies += 1 }       // macOS numbers each change, and so does this
 const inBox = (p, b) => p.x >= b[0] && p.x < b[0] + b[2] && p.y >= b[1] && p.y < b[1] + b[3]
 
 function load(url) {
@@ -58,10 +59,13 @@ function prepare(window) {
     return Promise.resolve({ ok: true })
   }
   Object.defineProperty(window.navigator, 'clipboard', { value: {
-    writeText: (text) => { clipboard = String(text); return Promise.resolve() },
+    writeText: (text) => { copy(text); return Promise.resolve() },
     readText: () => Promise.resolve(clipboard),
   } })
 }
+
+// a page is told that it is left, and that it shows again: what was typed in it is gone meanwhile
+const tell = (dom, type) => dom.window.dispatchEvent(new dom.window.Event(type))
 
 function newTab(url) {
   tabs.push({ url, dom: load(url), history: [], frames: new WeakMap(), popup: null, address: null })
@@ -70,6 +74,7 @@ function newTab(url) {
 
 function go(url) {
   const t = tab()
+  tell(t.dom, 'pagehide')
   t.history.push({ url: t.url, dom: t.dom })
   Object.assign(t, { url, dom: load(url), frames: new WeakMap(), popup: null, address: null })
 }
@@ -77,10 +82,20 @@ function go(url) {
 function back() {
   const t = tab()
   const last = t.history.pop()
-  if (last) Object.assign(t, last, { frames: new WeakMap(), popup: null, address: null })
+  if (!last) return
+  tell(t.dom, 'pagehide')
+  Object.assign(t, last, { frames: new WeakMap(), popup: null, address: null })
+  tell(t.dom, 'pageshow')
+}
+
+function reload() {
+  const t = tab()
+  tell(t.dom, 'pagehide')
+  Object.assign(t, { dom: load(t.url), frames: new WeakMap() })
 }
 
 function closeTab() {
+  tell(tab().dom, 'pagehide')
   tabs.splice(active, 1)
   if (!tabs.length) newTab('about:blank')
   active = Math.min(active, tabs.length - 1)
@@ -273,7 +288,7 @@ function click(p) {
     t.address = null
     if (top.part === 'tab') active = top.i
     else if (top.part === 'back') back()
-    else if (top.part === 'reload') Object.assign(t, { dom: load(t.url), frames: new WeakMap() })
+    else if (top.part === 'reload') reload()
     else t.address = { value: t.url.replace(/^https?:\/\//, ''), selected: true }
     return
   }
@@ -281,6 +296,7 @@ function click(p) {
   const node = chain.find((c) => c.node)?.node
   const doc = node ? node.ownerDocument : t.dom.window.document
   const control = node?.closest('button, a, input, textarea, select, [contenteditable=true], [role=button]')
+  t.whole = null
   if (control && !control.disabled) control.focus()
   else doc.activeElement?.blur?.()
   if (!node) { events.push({ seq: ++seq, type: 'click', id: 'nothing', page: 'page' }); return }
@@ -329,7 +345,10 @@ function write(text, kind = 'insertText') {
   }
   if (!editable(node)) return
   const win = node.ownerDocument.defaultView
-  if (node.getAttribute('contenteditable') === 'true') node.textContent += text
+  if (node.getAttribute('contenteditable') === 'true') {
+    node.textContent = (t.whole === node ? '' : node.textContent) + text
+    t.whole = null
+  }
   else {
     const from = node.selectionStart ?? node.value.length, to = node.selectionEnd ?? node.value.length
     node.value = node.value.slice(0, from) + text + node.value.slice(to)
@@ -362,16 +381,16 @@ function press(chord) {
     if (key === 'w') closeTab()
     else if (key === 't') { newTab('http://127.0.0.1/newtab'); tab().address = { value: '', selected: true } }
     else if (key === 'l') t.address = { value: t.url.replace(/^https?:\/\//, ''), selected: true }
-    else if (key === 'r') Object.assign(t, { dom: load(t.url), frames: new WeakMap() })
+    else if (key === 'r') reload()
     else if (key === '[' || key === 'left') back()
     else if (shift && (key === ']' || key === '[')) active = (active + (key === ']' ? 1 : tabs.length - 1)) % tabs.length
     else if (/^[1-9]$/.test(key)) active = Math.min(Number(key) - 1, tabs.length - 1)
     else if (key === 'up') scroll(0)
     else if (key === 'down') scroll(1e9)
-    else if (key === 'a') { const n = focusedNode(); if (t.address) t.address.selected = true; else if (n?.select) n.select() }
+    else if (key === 'a') { const n = focusedNode(); if (t.address) t.address.selected = true; else if (n?.select) n.select(); else if (editable(n)) t.whole = n }
     else if (key === 'c' || key === 'x') {
       const n = focusedNode()
-      if (n && n.value !== undefined && n.selectionEnd > n.selectionStart) clipboard = n.value.slice(n.selectionStart, n.selectionEnd)
+      if (n && n.value !== undefined && n.selectionEnd > n.selectionStart) copy(n.value.slice(n.selectionStart, n.selectionEnd))
       if (key === 'x' && n?.value !== undefined) write('', 'deleteByCut')
     } else if (key === 'v') paste()
     return
@@ -409,7 +428,7 @@ function press(chord) {
     if (node.value !== undefined) {
       const from = node.selectionStart, to = node.selectionEnd
       node.setSelectionRange(from === to ? Math.max(0, from - 1) : from, to)
-    } else node.textContent = node.textContent.slice(0, -1)
+    } else if (t.whole !== node) node.textContent = node.textContent.slice(0, -1)
     write('', 'deleteContentBackward')
   } else if (!editable(node)) {
     if (key === 'pagedown' || key === 'space') scroll(t.dom.window.scrollY + height * 0.9)
@@ -443,17 +462,35 @@ function setValue(text) {
   return 'ok'
 }
 
+// the field that has the keyboard, as macOS describes it: its kind, frame, text and the cursor's place
+function field() {
+  const t = tab()
+  const { focused } = snapshot()
+  if (!focused || !['AXTextArea', 'AXTextField'].includes(focused.role)) return null
+  const node = t.address ? null : focusedNode()
+  const text = t.address ? t.address.value : node?.value ?? node?.textContent ?? ''
+  const from = node?.selectionStart ?? text.length
+  return { role: focused.role, frame: focused.frame.flat(), text, at: [from, (node?.selectionEnd ?? from) - from] }
+}
+
 const commands = {
+  field,
   open: ({ url }) => { newTab(url) },
   reset: ({ url, zoom = 1, windowX = 0, cover = null, extraTabs = [] }) => {
     view = { zoom, windowX, cover }
-    tabs = []; active = 0; events = []; clipboard = ''
+    tabs = []; active = 0; events = []; copy('')
     for (const other of extraTabs) newTab(other)
     newTab(url)
   },
   view: (change) => { Object.assign(view, change) },
   snapshot,
   at: ({ x, y }) => at({ x, y }).map((c) => [c.role, c.frame]),
+  // the same with names, as macOS gives them: a text's name is what it says
+  names: ({ x, y }) => at({ x, y }).map((c) => {
+    const what = c.node ? described(c.node) : null
+    return { role: what?.roleDescription || c.role.replace(/^AX/, '').toLowerCase(), label: what?.label || (what?.role === 'AXStaticText' ? what.value : '')
+      || c.chrome?.label || c.item?.option.text || '', frame: c.frame }
+  }),
   onTop: ({ x, y }) => {
     if (view.cover && inBox({ x, y }, view.cover)) return 'other'
     return inBox({ x, y }, [view.windowX, WINDOW.y, WINDOW.wide, WINDOW.high]) && x >= 0 && x < SCREEN.wide && y < SCREEN.high ? 'brave' : null
@@ -485,7 +522,7 @@ const commands = {
       text: doc.body ? doc.body.textContent : '', problems }
   },
   events: () => { const out = events; events = []; return out },
-  clipboard: ({ text }) => { if (text !== undefined) clipboard = text; return clipboard },
+  clipboard: ({ text }) => { if (text !== undefined) copy(text); return { text: clipboard, number: copies } },
 }
 
 for await (const line of createInterface({ input: process.stdin })) {

@@ -153,6 +153,28 @@ class AddressTests(Mac):
         self.assertEqual((self.did(), self.model.requests), (["open_address"], []))
 
 
+class BehindAnotherWindowOfTheSameApp(Mac):
+    """The owner is at work in 1 window of Brave, and open_app gave it back to them after opening another."""
+
+    def test_the_window_that_was_opened_is_named_first_and_never_offered_again(self):
+        self.mac(window(11, NEWS), window(12, COPILOT))
+        act = self.backend.act
+
+        def gives_back(tool, args):
+            said = act(tool, args)
+            self.backend._to_front(next(w for w in self.backend.all if w["id"] == 11))
+            self.backend.looked_at, self.backend.stale = 12, 99         # each look shows the window Lurch works in
+            return said
+        self.backend.act, self.backend.work_window = gives_back, lambda: 12
+        for args in ({"window": 12}, {}):
+            with self.subTest(args=args):
+                self.go(call("see"), call("open_app", name=BRAVE, **args))
+                told = self.told("open_app")
+                self.assertIn(f'You work in: window 12 "{COPILOT}". Brave Browser also has: 11 "{NEWS}".', told)
+                self.assertNotIn("In front now", told)
+                self.assertNotIn("The look below still shows another window", told)
+
+
 class WordTests(unittest.TestCase):
     def test_what_says_that_something_is_open(self):
         for text in ("It's already open in Brave.", "The page is open in one of the tabs", "I have the list open in Chrome",

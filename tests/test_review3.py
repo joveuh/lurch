@@ -144,7 +144,7 @@ class TypingTests(Gate):
         self.assertEqual(tv.confirm_question("press", {"key": "space"}, "Notes", None,
                                              "can't tell what the keyboard is on"),
                          "Press Space in Notes? I can't tell what the keyboard is on.")
-        self.assertTrue(asked[0]["strict"])                               # and a spoken yes won't do for it
+        self.assertTrue(asked[0]["word"])                                 # and a plain spoken yes won't do for it
 
     def test_only_a_browsers_own_shortcut_counts_as_the_address_bar(self):
         track = tv.ScreenTools._track_focus
@@ -201,15 +201,15 @@ class TypingTests(Gate):
 # --------------------------------------------------------------------------- elements with no name
 
 class UnnamedTests(Gate):
-    def test_a_button_with_no_name_asks_and_a_spoken_yes_is_not_enough(self):
+    def test_an_outside_agents_button_with_no_name_asks_and_a_plain_yes_is_not_enough(self):
         self.backend.SCREENS = {"Notes": [("B1", "button", ""), ("T1", "text field", "")]}
         self.model.script = [call("see"), call("click", on="B1", label="Next"), say("ok")]
-        self.engine.start("go")
+        self.engine.start("go", via="api")
         card = self.confirm()
         self.assertEqual(card["text"], 'Click an unnamed button in Notes, which the model calls "Next"? '
                                        "I can't read its name.")
-        self.assertTrue(card["strict"])
-        self.assertEqual(self.engine.start("yes", via="handy").get("needs_click"), card["id"])
+        self.assertTrue(card["word"])
+        self.assertEqual(self.engine.start("yes", via="handy").get("needs_word"), card["id"])
         self.assertEqual(self.backend.calls, [])
         self.assertEqual(self.engine.start("cancel", via="handy").get("reply"), "cancel")
         self.wait_done()

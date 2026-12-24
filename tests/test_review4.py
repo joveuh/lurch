@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
 import test_lurch as T  # noqa: E402
-from test_lurch import Base, call, say  # noqa: E402
+from test_lurch import AIMED, Base, call, say  # noqa: E402
 
 SCRIPT = str(Path(tv.__file__).resolve())
 CSP = "Content-Security-Policy"
@@ -143,7 +143,7 @@ class AddressBarTests(Gate):
         self.assertEqual([c["text"] for c in asked], [
             'Type "javascript:alert(1)" and press Return in Safari? In a browser\'s address bar, that can run code.',
             'Type "script:alert(1)" in Safari? In a browser\'s address bar, that can run code.'])
-        self.assertTrue(all(c["strict"] for c in asked))
+        self.assertTrue(all(c["word"] for c in asked))
         self.assertEqual([c[1].get("text") for c in self.backend.calls if c[0] == "type_text"], ["java"])
         self.assertEqual(self.decide("type_text", focus="field", text="data:text/html,<script>x</script>"), "ask")
         self.assertEqual(self.decide("type_text", focus="field", text="The data: five rows"), "allow")
@@ -219,12 +219,12 @@ class AfterGoTests(Gate):
         self.assertEqual(sign("click", {"on": "B2", "label": "x"}, "Mail", "Send", "To Bob"),
                          sign("click", {"on": "E9", "label": "y"}, "mail.app", "Send", "To Bob"))
 
-    def test_a_strict_go_clicked_on_the_page_lands_in_the_app_it_was_for(self):
+    def test_a_go_clicked_on_the_page_lands_in_the_app_it_was_for(self):
         self.backend.app = "Mail"
         self.model.script = [call("see"), call("press", key="delete"), say("ok")]
         self.engine.start("go", via="handy")                              # no window of this app was in front
         card = self.confirm()
-        self.assertTrue(card["strict"])
+        self.assertTrue(card["word"])
         self.backend.app = "Safari"                                       # so you clicked Go on the page, in Safari
         self.hub.answer(card["id"], "go")
         self.wait_done()
@@ -254,18 +254,18 @@ class AfterGoTests(Gate):
         self.assertEqual(self.backend.calls, [])
 
 
-# --------------------------------------------------------------------------- 4. what takes a click, whatever else asks
+# --------------------------------------------------------------------------- 4. what takes a word, whatever else asks
 
-class StrictTests(Gate):
-    def test_auto_mode_off_does_not_turn_a_delete_into_a_spoken_yes(self):
+class WordTests(Gate):
+    def test_auto_mode_off_does_not_turn_a_delete_into_a_plain_yes(self):
         self.settings.update({"auto_mode": False})
         self.backend.app = "Mail"
         self.model.script = [call("see"), call("press", key="delete"), say("ok")]
         self.engine.start("go", via="handy")
         card = self.confirm()
         self.assertEqual(card["text"], "Press Delete in Mail? That can delete something.")
-        self.assertTrue(card["strict"])
-        self.assertEqual(self.engine.start("yes", via="handy").get("needs_click"), card["id"])
+        self.assertTrue(card["word"])
+        self.assertEqual(self.engine.start("yes", via="handy").get("needs_word"), card["id"])
         self.assertEqual(self.backend.calls, [])
         self.hub.answer(card["id"], "cancel")
         self.wait_done()
@@ -276,7 +276,7 @@ class StrictTests(Gate):
         self.model.script = [call("see"), call("hotkey", keys="cmd,delete"), call("press", key="down"), say("ok")]
         self.engine.start("go", via="handy")
         self.wait_done()
-        self.assertEqual([(c["text"], c["strict"]) for c in asked],
+        self.assertEqual([(c["text"], bool(c["word"])) for c in asked],
                          [("Press cmd+delete in Terminal? That can delete something.", True),
                           ("Press Down in Terminal?", False)])
 
@@ -285,7 +285,7 @@ class StrictTests(Gate):
         self.model.script = [call("see"), call("click", on="B1", label="New Note"), say("ok")]
         self.engine.start("go", via="handy")
         card = self.confirm()
-        self.assertFalse(card["strict"])
+        self.assertIsNone(card["word"])
         self.assertEqual(self.engine.start("yes", via="handy").get("reply"), "go")
         self.wait_done()
         self.assertEqual([c[0] for c in self.backend.calls], ["click"])
@@ -403,22 +403,22 @@ class CountTests(Gate):
         backend.should_stop = lambda: len(self.argv()) >= 3               # Stop arrives after the third press
         with self.assertRaises(tv.Stopped):
             backend.act("press", {"key": "delete", "count": 12})
-        self.assertEqual(self.argv(), [["press", "delete", "--foreground", "--json", "--no-remote"]] * 3)
+        self.assertEqual(self.argv(), [["press", "delete", "--foreground", *AIMED, "--json", "--no-remote"]] * 3)
 
     def test_return_does_not_follow_the_typing_once_stop_is_said(self):
         backend = T.NotesPeekaboo(self.settings, Path(self.tmp) / "shots")
         backend.should_stop = lambda: True
         with self.assertRaises(tv.Stopped):
             backend.act("type_text", {"text": "on my way", "press_return": True})
-        self.assertEqual(self.argv(), [["type", "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched", "--json", "--no-remote",
-                                       "--", "on my way"]])
+        self.assertEqual(self.argv(), [["type", "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched", *AIMED,
+                                       "--json", "--no-remote", "--", "on my way"]])
 
     def test_keys_that_only_move_about_go_out_together_and_forward_delete_has_its_spelling(self):
         backend = T.NotesPeekaboo(self.settings, Path(self.tmp) / "shots")
         backend.act("press", {"key": "down", "count": 4})
         backend.act("press", {"key": "forwarddelete"})
-        self.assertEqual(self.argv(), [["press", "down", "--foreground", "--count", "4", "--json", "--no-remote"],
-                                       ["press", "forward_delete", "--foreground", "--json", "--no-remote"]])
+        self.assertEqual(self.argv(), [["press", "down", "--foreground", "--count", "4", *AIMED, "--json", "--no-remote"],
+                                       ["press", "forward_delete", "--foreground", *AIMED, "--json", "--no-remote"]])
 
     def test_odd_bytes_from_the_screen_tool_are_read_not_choked_on(self):
         self.bin.write_text("#!/bin/sh\nprintf 'caf\\351 not found' >&2\nexit 1\n")

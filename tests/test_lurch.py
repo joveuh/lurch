@@ -509,12 +509,12 @@ class LocalLoopTests(Base):
         self.model.script = [call("see")] + [call("scroll", direction="down")] * 5 + [say("Done scrolling.")]
         self.engine.start("scroll a lot")
         card = self.wait_for(lambda: (self.cards("confirm") or [None])[0], what="the cap question")
-        self.assertEqual(card["text"], "2 actions so far on this command. Go on?")
+        self.assertEqual(card["text"], "2 actions so far on this command. The last 2 steps showed nothing new. Go on?")
         self.assertEqual(len(self.backend.calls), 2)
         self.hub.answer(card["id"], "go")
         card = self.wait_for(lambda: next((c for c in self.cards("confirm") if c["id"] != card["id"]), None),
                              what="the second cap question")
-        self.assertEqual(card["text"], "4 actions so far on this command. Go on?")
+        self.assertEqual(card["text"], "4 actions so far on this command. The last 2 steps showed nothing new. Go on?")
         self.hub.answer(card["id"], "cancel")
         self.wait_done()
         self.assertEqual(len(self.backend.calls), 4)
@@ -618,11 +618,13 @@ FAKE_PEEKABOO = textwrap.dedent('''\
     with open(os.environ["FAKE_PEEKABOO_LOG"], "a") as fh:
         fh.write(json.dumps(args) + "\\n")
     N = " --no-remote"
-    HELP = {"see": "--annotate --path --json --mode --app --capture-engine --depth --max-elements --max-children" + N,
+    HELP = {"see": "--annotate --path --json --mode --app --window-id --capture-engine --depth --max-elements --max-children" + N,
             "click": "--on --at --global --snapshot --foreground --input-strategy --json" + N,
             "move": "--at --global --foreground --json" + N,
-            "type": "--snapshot --delay --foreground --input-strategy --accept-dispatched --json" + N,
-            "press": "--count --foreground --json" + N,
+            "type": "--snapshot --window-id --focus-timeout --focus-retry-count --delay --foreground "
+                    "--input-strategy --accept-dispatched --json" + N,
+            "press": "--count --window-id --focus-timeout --focus-retry-count --foreground --json" + N,
+            "set-value": "--on --snapshot --json" + N,
             "scroll": "--direction --amount --foreground --json" + N, "menu": "click list --json" + N,
             "menu click": "--app --path --item --json" + N,
             "app": "launch quit switch list --json", "app launch": "--foreground --json" + N,
@@ -727,12 +729,23 @@ FAILING_PEEKABOO = textwrap.dedent('''\
 ''')
 
 
+NOTES = 4141
+AIMED = ["--window-id", "77", "--focus-timeout", "1000", "--focus-retry-count", "1"]
+
+
 class NotesPeekaboo(tv.PeekabooBackend):
-    '''The real Peekaboo backend, on a machine that can't say which app is in front.'''
+    '''The real Peekaboo backend, on a machine with 1 window of Notes in front.'''
     settle = 0.0
 
     def front_app(self):
+        self._process = (NOTES, "/System/Applications/Notes.app")
         return "Notes"
+
+    def desk(self):
+        return [{"id": 77, "pid": NOTES, "app": "Notes", "title": "", "frame": (0, 30, 800, 600)}]
+
+    def pointer(self):
+        return (400, 330)
 
 
 class BlindPeekaboo(tv.PeekabooBackend):
@@ -770,6 +783,9 @@ class PeekabooTests(Base):
             asking = mock.patch.object(tv, name, return_value=None)
             asking.start()
             self.addCleanup(asking.stop)
+        there = mock.patch.object(tv, "on_top", return_value=NOTES)             # nothing lies over that window
+        there.start()
+        self.addCleanup(there.stop)
         self.use(NotesPeekaboo)
 
     def tearDown(self):
@@ -792,8 +808,9 @@ class PeekabooTests(Base):
             call("see"), call("type_text", text="hi there"),
             call("see"), call("type_text", text="q", press_return=True),
             call("press", key="tab", count=2), call("hotkey", keys="cmd,shift,t"),
-            call("scroll", direction="down", amount=6), call("open_app", name="Safari"),
-            call("menu_click", app="Notes", path="Format > Font > Show Fonts"), say("All done.")]
+            call("scroll", direction="down", amount=6),
+            call("menu_click", app="Notes", path="Format > Font > Show Fonts"), call("open_app", name="Safari"),
+            say("All done.")]
         self.engine.start("try every tool")
         self.wait_done()
         got = [a for a in self.argv() if a[0] != "see"]
@@ -809,9 +826,9 @@ class PeekabooTests(Base):
             ["press", "tab", "--foreground", "--no-remote"],             # this old Peekaboo's help names no --count
             ["press", "cmd+shift+t", "--foreground", "--no-remote"],     # Peekaboo 4 has no `hotkey`: `press` takes the chord
             ["scroll", "--direction", "down", "--foreground", "--amount", "6", "--no-remote"],
-            ["app", "launch", "Safari", "--foreground", "--no-remote"],
             ["menu", "click", "--app", "Notes", "--path", "Format > Font > Show Fonts", "--no-remote"],
-        ])
+            ["app", "launch", "Safari", "--foreground", "--no-remote"],
+            ["app", "launch", "Safari", "--json", "--no-remote"]])       # Notes is still in front, so it asks after Safari
         self.assertEqual(self.cards()[0]["text"], "All done.")
         self.assertEqual(asked, [])        # nothing here sends, pays or deletes, and each step was looked at first
 
@@ -902,9 +919,9 @@ class PeekabooTests(Base):
             ["click", "--on", "elem_3", "--snapshot", "SNAP-7", "--json", "--no-remote"],
             ["type", "--snapshot", "SNAP-7", "--input-strategy", "synthOnly", "--accept-dispatched", "--json", "--no-remote",
              "--", "hello"],
-            ["press", "return", "--foreground", "--json", "--no-remote"],
-            ["press", "down", "--foreground", "--count", "3", "--json", "--no-remote"],
-            ["press", "cmd+b", "--foreground", "--json", "--no-remote"],
+            ["press", "return", "--foreground", *AIMED, "--json", "--no-remote"],
+            ["press", "down", "--foreground", "--count", "3", *AIMED, "--json", "--no-remote"],
+            ["press", "cmd+b", "--foreground", *AIMED, "--json", "--no-remote"],
             ["click", "--on", "elem_5", "--snapshot", "SNAP-7", "--json", "--no-remote"]])
         self.assertEqual(len(self.argv()) - len(got), 6)                              # one look after each step
         results = self.last_tool_results()
@@ -939,8 +956,8 @@ class PeekabooTests(Base):
         os.environ["FAKE_PEEKABOO_STYLE"] = "new"
         self.use(NotesPeekaboo)
         self.engine.backend.act("type_text", {"text": "-5 degrees"})
-        self.assertEqual(self.argv(), [["type", "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched", "--json", "--no-remote",
-                                       "--", "-5 degrees"]])        # the text is last, after `--`
+        self.assertEqual(self.argv(), [["type", "--foreground", "--input-strategy", "synthOnly", "--accept-dispatched", *AIMED,
+                                       "--json", "--no-remote", "--", "-5 degrees"]])        # the text is last, after `--`
 
     def test_a_capture_engine_is_passed_to_the_look_only_when_one_is_set(self):
         self.settings.update({"peekaboo_capture_engine": "cg"})
@@ -1208,6 +1225,7 @@ class PageAskingTests(Base):
             self.addCleanup(asking.stop)
         self.browser = tv.PeekabooBackend(self.settings, Path(self.tmp) / "shots")
         self.browser.settle = 0.0
+        self.browser._page_asleep = lambda elements: False       # this Peekaboo lists no page: see test_unnamed_spots.py
 
     def answer(self, pid):
         """Notes who was asked, and how many looks had been taken by then."""
@@ -1405,9 +1423,9 @@ class PageTests(Base):
         lines = [json.loads(line) for line in self.calls_path.read_text().splitlines()]
         return [a[2] for a in lines if a[0] == "click" and "--help" not in a]
 
-    def run_steps(self, *steps):
+    def run_steps(self, *steps, via="typed"):
         self.model.script = [call("see"), *steps, say("ok")]
-        self.engine.start("sign me in")
+        self.engine.start("sign me in", via=via)
         self.wait_done()
 
     def test_a_pages_button_is_listed_and_pressed_like_any_other(self):
@@ -1427,12 +1445,12 @@ class PageTests(Base):
                        call("click", on="e4", label="Delete"))
         self.assertEqual([c["text"] for c in asked],
                          [f'Click "{name}" in Brave Browser?' for name in ("Send", "Buy now", "Delete")])
-        self.assertEqual([c["strict"] for c in asked], [False, True, True])
+        self.assertEqual([bool(c["word"]) for c in asked], [False, True, True])
         self.assertEqual(self.clicks(), [])
 
     def test_a_button_named_only_by_its_kind_has_no_name_to_read(self):
         asked = self.auto_answer("cancel")
-        self.run_steps(call("click", on="e5", label="button"))
+        self.run_steps(call("click", on="e5", label="button"), via="api")
         self.assertEqual([c["text"] for c in asked],
                          ['Click an unnamed button in Brave Browser, which the model calls "button"? '
                           "I can't read its name."])
@@ -1494,17 +1512,23 @@ class SpotClickTests(PageTests):
         self.run_steps(spot(720, 720))                                 # inside the large group, on the icon
         self.run_steps(spot(100, 900, label="Play"))                   # the large group alone
         self.run_steps(spot(100, 100))                                 # the page alone
+        self.assertEqual((asked, len(self.clicks())), ([], 3))           # in the owner's own task that is no reason to ask
+
+    def test_an_outside_agents_click_on_what_has_no_name_waits(self):
+        asked = self.auto_answer("cancel")
+        for step in (spot(720, 720), spot(100, 900, label="Play"), spot(100, 100)):
+            self.run_steps(step, via="api")
         self.assertEqual([c["text"] for c in asked], [
             "Click a spot 48% across and 74% down in Brave Browser? I can't read the name of anything there.",
             'Click a spot 7% across and 93% down in Brave Browser, which the model calls "Play"? '
             "I can't read the name of anything there.",
             "Click a spot 7% across and 8% down in Brave Browser? I can't read the name of anything there."])
-        self.assertEqual([c["strict"] for c in asked], [True, True, True])
+        self.assertTrue(all(c["word"] for c in asked))
         self.assertEqual(self.clicks(), [])
 
     def test_after_your_go_the_spot_is_clicked_once(self):
         asked = self.auto_answer("go")
-        self.run_steps(spot(100, 100))
+        self.run_steps(spot(100, 100), via="api")
         self.assertEqual(len(asked), 1)
         self.assertEqual(self.clicks(), ["100,101"])
 

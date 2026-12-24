@@ -3,9 +3,12 @@
 // layout of its own: every box is given by its style, which a real browser draws the same way.
 (function () {
   const inFrame = window.parent !== window
+  const person = new URLSearchParams(location.search).get('p') || undefined
+  const visit = Math.random()                    // 2 tabs with the same page are 2 visits
   const report = (what) => {
     try {
-      fetch('/event', { method: 'POST', body: JSON.stringify({ ...what, page: location.pathname.split('/').pop(), frame: inFrame }) })
+      fetch('/event', { method: 'POST', keepalive: true,
+        body: JSON.stringify({ ...what, page: location.pathname.split('/').pop(), frame: inFrame, person, visit }) })
     } catch (e) { /* the event is lost, and the check that wanted it fails */ }
   }
   window.report = report

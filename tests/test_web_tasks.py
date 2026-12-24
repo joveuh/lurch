@@ -5,18 +5,21 @@ The page tests need jsdom: set LURCH_WEBTEST to a folder where `npm install jsdo
 
 Run everything with:  python3 -m unittest discover -s tests
 """
+import contextlib
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
-from pretend_screen import PretendMac  # noqa: E402
+from pretend_screen import CHAT_WINDOW, PAGE_WINDOW, PretendClipboard, PretendMac  # noqa: E402
 from test_bubble import WEB  # noqa: E402
 from test_lurch import Base, call, say  # noqa: E402
 
@@ -134,12 +137,110 @@ class PretendScreenTests(unittest.TestCase):
         self.assertIn("would love to connect", [e["value"] for e in self.got("input")][-1])
         self.assertEqual(len(self.mac.browser("state")["tabs"]), 2)
 
+    def carry_the_message(self):
+        """The rest of that task: the profile, its message box and the paste. Returns what the model was told and what
+        the box got."""
+        self.click("Open profile")
+        self.click(next(label for label in self.run_.labels.values() if label.startswith("Message to ")))
+        said = self.use("hotkey", keys="cmd,v")
+        return said, [e["value"] for e in self.mac.browser("events") if e["type"] in ("input", "draft") and e["value"]][-1:]
+
+    def clipboard(self):
+        return self.mac.browser("state")["clipboard"]
+
+    def cant_be_kept(self):
+        """The owner's clipboard is one that macOS would ask about before it lets Lurch read it."""
+        return unittest.mock.patch.object(self.mac.board, "read", return_value=None)
+
+    def test_the_owners_clipboard_is_the_same_after_the_copied_message(self):
+        self.open("outreach.html")
+        self.mac.browser("clipboard", text="the owner's")
+        self.assertIn("The copy is yours for this task", self.click("Copy the message"))
+        self.assertEqual(self.clipboard(), "the owner's")
+        _, got = self.carry_the_message()
+        self.assertIn("would love to connect", got[0])
+        self.assertEqual(self.clipboard(), "the owner's")
+
+    def test_a_clipboard_that_cant_be_kept_holds_the_button_up_1_time_and_the_message_still_arrives(self):
+        """The message stands nowhere on the page, so its button is the only way to it."""
+        self.open("outreach.html")
+        self.mac.browser("clipboard", text="the owner's")
+        with self.cant_be_kept():
+            self.assertIn("send the same step again", self.click("Copy the message"))
+            self.assertEqual((self.clipboard(), self.got("click")), ("the owner's", []))
+            self.assertIn("replaced what the owner had", self.click("Copy the message"))    # from the same list
+        said, got = self.carry_the_message()
+        self.assertIn("would love to connect", got[0])
+        self.assertNotIn("what the owner had", said)
+
+    def test_what_the_owner_copied_since_is_never_pasted_for_the_message(self):
+        self.open("outreach.html")
+        with self.cant_be_kept():
+            for _ in range(2):
+                self.click("Copy the message")
+        self.mac.browser("clipboard", text="something private")
+        said, got = self.carry_the_message()
+        self.assertIn("nothing was pasted. Call see", said)
+        self.assertEqual(got, [])
+
+    def test_a_button_that_does_more_than_its_name_says_is_clicked(self):
+        """A name with "copy" in it proves nothing: here the button opens a page and copies nothing."""
+        for kept in (True, False):
+            with self.subTest(kept=kept), contextlib.nullcontext() if kept else self.cant_be_kept():
+                self.open("outreach.html")
+                self.run_.copies.clear()
+                spot = next(key for key, label in self.run_.labels.items() if label == "Open profile")
+                self.run_.labels[spot] = "Copy and open"
+                with unittest.mock.patch.object(self.engine.tools, "_pressed", return_value=("Copy and open", "link")):
+                    for _ in range(1 if kept else 2):
+                        said = self.use("click", on=spot, label="Copy and open")
+                self.assertIn("Nothing was put on the clipboard.", said)
+                self.assertEqual(len(self.mac.browser("state")["tabs"]), 2)
+
     def test_a_window_half_off_the_screen_is_moved_onto_it_before_the_click(self):
         self.mac.browser("reset", url="http://127.0.0.1:36621/outreach.html", windowX=600)
         self.use("see")
         self.assertIn("Done.", self.click("Open profile"))
         self.assertEqual(self.mac.browser("frame")[0], 0)
         self.assertEqual(len(self.mac.browser("state")["tabs"]), 2)
+
+    def test_no_question_about_the_owners_input_or_clipboard_goes_to_the_real_mac(self):
+        """whole_tasks.py runs without scratch_home. After the typing work of 2026-12-23, a copy on a sample page would have
+        read the owner's own clipboard, and their typing would have held up a rehearsal."""
+        self.assertEqual(set(scratch_home.REAL) - {"Clipboard"} - set(self.mac._macos), set())
+        self.assertIsInstance(self.mac.board, PretendClipboard)
+
+    def test_with_the_owner_at_work_in_a_chat_the_page_gets_the_message_and_the_chat_gets_nothing(self):
+        self.mac.PAUSE = 0.3
+        self.open("outreach.html")
+        self.click("Copy the message")
+        self.click("Open profile")
+        name = next(label for label in self.run_.labels.values() if label.startswith("Message to "))
+        time.sleep(0.2)                                    # until the owner's click can be told from Lurch's
+        self.mac.owner_goes_to_chat(["see you\n"] * 3, letter=0.02, rest=1.0)
+        self.assertIn("Team Chat is in front of it now", self.use("see"))
+        self.click(name)
+        self.use("hotkey", keys="cmd,v")
+        self.assertIn("would love to connect", [e["value"] for e in self.got("draft")][-1])
+        self.assertEqual({window for _, window, _ in self.mac.landed}, {PAGE_WINDOW})
+        self.assertEqual((self.mac.order[0], {window for window, _ in self.mac.theirs}), (CHAT_WINDOW, {CHAT_WINDOW}))
+        self.assertEqual(self.clipboard(), "")                # what the owner had: nothing
+
+    def test_a_window_behind_the_owners_is_never_said_to_be_in_front(self):
+        self.mac.PAUSE = 0.3
+        self.open("outreach.html")
+        self.mac.owner_goes_to_chat(["see you"], letter=0.02)
+        told = self.use("open_app", name="Brave Browser", window=PAGE_WINDOW)
+        self.assertIn("Brave Browser is open, behind the owner's window, because they are at work there.", told)
+        self.assertIn('You work in: window 1 "Outreach list - Brave".', told)
+        self.assertNotIn("In front now", told)
+
+    def test_a_page_says_when_a_message_that_was_begun_is_gone(self):
+        self.open("profile.html?p=q7")
+        self.click("Message to Max")
+        self.use("type_text", text="Hi")
+        self.use("hotkey", keys="cmd,w")
+        self.assertEqual([(e["person"], e["value"]) for e in self.got("draft")][-2:], [("q7", "Hi"), ("q7", "")])
 
     def test_a_drop_down_menu_lists_its_choices(self):
         self.open("shop.html?q=espresso&banner=off")

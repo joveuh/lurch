@@ -59,7 +59,7 @@ class RouteTests(Base):
         for level in tv.ASK_LEVELS:
             cards, done = self.attempt(level, *args, **more)
             self.assertEqual((len(cards), done), (1, []), (level, args))
-            self.assertTrue(cards[0]["strict"], (level, args))          # a click: no spoken yes counts
+            self.assertTrue(cards[0]["word"], (level, args))            # a plain spoken yes doesn't count
             self.assertIn(says, cards[0]["text"])
 
     def assert_free(self, *args, **more):
@@ -177,10 +177,11 @@ class SealTests(unittest.TestCase):
         return tv.Settings(self.path)
 
     # each safety setting, with a value for it that lets Lurch do more
-    LOOSER = {"ask_before": "nothing", "auto_mode": True, "voice_confirm": True, "stop_words": ["send"],
+    LOOSER = {"ask_before": "nothing", "auto_mode": True, "voice_confirm": True, "go_word": False, "stop_words": ["send"],
               "always_ask_apps": [], "blocked_apps": ["Passwords"], "enter_sends_apps": [], "delete_asks_apps": [],
               "enter_runs_apps": [], "only_apps": [], "browser_apps": ["Finder"], "max_actions": 4000,
-              "max_minutes": 600, "allowed_origins": ["http://localhost:3000"], "claude_bin": "/tmp/x",
+              "max_minutes": 600, "max_total_actions": 40000,
+              "max_total_minutes": 6000, "allowed_origins": ["http://localhost:3000"], "claude_bin": "/tmp/x",
               "peekaboo_bin": "/tmp/x", "handy_bin": "/tmp/x", "say_bin": "/tmp/x", "transcribe_cmd": ["/tmp/x", "{wav}"]}
     BEFORE = {"auto_mode": False, "voice_confirm": False, "only_apps": ["Notes"]}
 
@@ -285,9 +286,9 @@ class CardTests(Base):
 
     def test_the_owners_click_uses_the_file(self):
         card = self.loosened()
-        self.assertTrue(card["strict"])
+        self.assertTrue(card["word"])
         self.assertIn('Ask for a Go before: "Nothing"', card["text"])
-        self.assertIn("Click Go only if you know each of these changes and want it.", card["text"])      # the bubble's other button is No
+        self.assertIn("Say or click Go only if you know each of these changes and want it.", card["text"])      # the bubble's other button is No
         self.assertIn("Words that ask first: leaves out send, resend, submit, book, booking, reserve and 27 more", card["text"])
         self.assertEqual(self.settings["ask_before"], "sending")
         self.assertEqual(self.answer(card, "go", Origin=self.engine.base_url), 200)
@@ -305,14 +306,53 @@ class CardTests(Base):
         self.assertEqual(self.settings["ask_before"], "sending")
         self.assertIn("ask_before", tv.Settings().pending)
 
-    def test_neither_a_spoken_yes_nor_another_page_answers_it(self):
+    def test_a_yes_without_the_word_doesnt_answer_it_and_another_page_never_does(self):
         card = self.loosened()
-        for said in ("go", "yes", "go ahead"):
-            self.engine.start(said, via="mic")
-            self.wait_done()
+        for said in ("go", "yes", "go ahead", card["word"]):
+            self.assertEqual(self.engine.start(said, via="mic"), {"needs_word": card["id"]})
+        self.assertTrue(self.cards("confirm")[0]["missed"])
         self.assertEqual(self.answer(card, "go", Origin="http://localhost:3000"), 403)
+        self.model.responder = lambda body: say("ok")
+        self.http("POST", "/voice/command", {"text": f"go {card['word']}", "via": "mic"},
+                  headers={"Origin": "http://localhost:3000"})
+        self.wait_done()
         self.assertEqual(self.settings["ask_before"], "sending")
         self.assertIn(card["id"], [c["id"] for c in self.cards("confirm")])
+
+    def test_the_owner_answers_it_by_voice(self):
+        card = self.loosened()
+        self.assertEqual(self.engine.hearing(f"Go {card['word']}."), {"heard": f"Go {card['word']}.", "unfinished": False, "now": True})
+        self.assertEqual(self.engine.start(f"Go {card['word']}.", via="mic"), {"answered": card["id"], "reply": "go"})
+        self.assertEqual(self.settings["ask_before"], "nothing")
+        self.assertIsNone(self.hub.run)                                  # and no task was made of it
+
+    def test_a_spoken_no_keeps_the_stricter_settings(self):
+        card = self.loosened()
+        self.assertEqual(self.engine.start("no", via="mic"), {"answered": card["id"], "reply": "cancel"})
+        self.assertEqual((self.settings["ask_before"], tv.Settings().pending), ("sending", {}))
+
+    def test_with_the_word_switched_off_a_plain_go_answers_it(self):
+        self.settings.update({"go_word": False})
+        card = self.loosened()
+        self.assertIsNone(card["word"])
+        self.assertEqual(self.engine.start("go", via="mic")["reply"], "go")
+
+    def test_beside_a_task_only_go_with_its_word_is_for_it(self):
+        card = self.loosened()
+        self.model.script = [call("see"), call("click", on="B2", label="Send"), say("ok")]
+        self.engine.start("send it", via="mic")
+        mine = self.wait_for(lambda: next((c for c in self.cards("confirm") if c["run_id"]), None), what="the task's card")
+        self.assertEqual(self.engine.start(f"go {card['word']}", via="mic")["answered"], card["id"])
+        self.assertEqual(self.engine.start("go", via="mic")["answered"], mine["id"])
+        self.wait_done()
+
+    def test_a_command_that_holds_its_word_reaches_the_model_and_the_card_gets_another_word(self):
+        card = self.loosened()
+        self.model.script = [say("ok")]
+        self.engine.start(f"look for a picture of a {card['word']} online", via="mic")
+        self.wait_done()
+        self.assertIn(card["word"], json.dumps(self.model.requests))
+        self.assertNotEqual(self.cards("confirm")[0]["word"], card["word"])
 
     def test_it_doesnt_keep_the_microphone_open(self):
         self.loosened()

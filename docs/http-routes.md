@@ -27,13 +27,15 @@ A route marked "token" needs the `X-Lurch-Token` header. The token is in `~/.lur
 | `POST /internal/tool`, `/internal/session`, `/internal/session/end` | The screen tools for another agent | token, and no web page |
 | `GET /app/start`, `POST /app/shortcut` | Used by the Mac app | the app's own key |
 
-`POST /voice/settings` refuses the settings that name a program to run, the shortcut and `allowed_origins`. It also refuses a model address that isn't on this Mac. Those can be changed only in `settings.json`. A request from any page but Lurch's own can only make a setting listed under [Safety](settings.md#safety) stricter, and can't answer the card about a safety setting that was changed in the file.
+`POST /voice/settings` refuses the settings that name a program to run, the shortcut and `allowed_origins`. It also refuses a model address that isn't on this Mac. Those can be changed only in `settings.json`. A request from any page but Lurch's own can only make a setting listed under [Safety](settings.md#safety) stricter, and can't answer the card about a safety setting that was changed in the file, with a click or with words.
+
+A card in `GET /voice/state` that waits for a Go has a `word` when a spoken go needs one, else `null`. `missed` is true once a yes came without it. `POST /voice/command`, `/voice/speech` and `/voice/transcript` then answer with `needs_word` and the card's id.
 
 The Mac app makes a new key each time it starts and gives it to the server it starts. A server started from Terminal has no such key, so it answers 403 on both `/app/` routes.
 
 ## Give another agent the screen
 
-Any agent that speaks MCP can use Lurch's screen tools (15, and 1 more when the Mac has 2 or more screens), behind the same safety checks. With Lurch open, run this from the repository's folder:
+Any agent that speaks MCP can use Lurch's screen tools (18, and 1 more when the Mac has 2 or more screens), behind the same safety checks. With Lurch open, run this from the repository's folder:
 
 ```bash
 claude mcp add lurch-screen -- python3 "$PWD/lurch.py" mcp

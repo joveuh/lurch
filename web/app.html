@@ -416,13 +416,18 @@
             <div class="control"><input type="checkbox" role="switch" class="switch" id="voice-confirm">
               <p class="help" id="confirm-note"></p></div>
           </div>
+          <div class="row">
+            <div class="name"><label for="go-word">A word with Go for paying and deleting</label></div>
+            <div class="control"><input type="checkbox" role="switch" class="switch" id="go-word" aria-describedby="word-note">
+              <p class="help" id="word-note"></p></div>
+          </div>
         </div>
         <h3>Always on</h3>
         <div class="group" id="lists-note">
           <div class="row"><div class="name"><span>Passwords</span></div><div class="control"><span class="value">Never typed.</span></div></div>
           <div class="row"><div class="name"><span>Password managers</span></div><div class="control"><span class="value">Never looked at.</span></div></div>
           <div class="row"><div class="name"><span>Words and apps that ask first</span></div>
-            <div class="control"><span class="value">The lists are in settings.json, in the __HOME_FOLDER__ folder in your home folder. If you shorten one there, __APP_NAME__ asks for a click on Go when it starts.</span></div></div>
+            <div class="control"><span class="value">The lists are in settings.json, in the __HOME_FOLDER__ folder in your home folder. If you shorten one there, __APP_NAME__ asks for your Go when it starts.</span></div></div>
         </div>
       </div>
 
@@ -587,8 +592,9 @@ function renderCards() {
     if (card.kind === "question" && card.waiting) {
       node.append(el("div", { class: "acts fold" }, "Say or type your answer above."));
     }
-    if (card.kind === "confirm" && card.waiting && card.strict) {
-      node.append(el("div", { class: "acts fold" }, "This one takes a click. A spoken yes doesn't count."));
+    if (card.kind === "confirm" && card.waiting && card.word && state.settings.voice_confirm) {
+      node.append(el("div", { class: "acts fold" }, el("p", { class: "say" }, card.missed ? "That yes didn\u2019t have the word. Say " : "Say ",
+        el("strong", {}, `\u201cgo ${card.word}\u201d`), " or \u201cno\u201d. You can click too.")));
     }
     box.append(node);
   }
@@ -602,13 +608,16 @@ function renderCards() {
 
 // the switches and pop-ups that hold 1 setting each: the control's id, then the setting
 const SWITCHES = { auto: "auto_mode", quick: "quick_commands", aside: "step_aside", notify: "notify", thinking: "local_thinking",
-                   shots: "send_screenshots", "voice-confirm": "voice_confirm" };
+                   shots: "send_screenshots", "voice-confirm": "voice_confirm", "go-word": "go_word" };
 const CHOICES = { "claude-model": "claude_model", effort: "claude_effort", "claude-auth": "claude_auth", voice: "voice_path", speak: "speak",
                   "ask-before": "ask_before" };
 const USUAL = { effort: "low", "ask-before": "sending" };       // shown when the server doesn't say
 
 // what each level of "Ask for a Go before" means: under that setting, and for Auto mode above it
-const CLICK_NOTE = `Saying go or cancel answers a confirmation. Paying, deleting, running a command and changing ${APP_NAME}'s own settings always take a click.`;
+const VOICE_NOTE = { true: "Say go or no to answer a card.", false: "Off. Every card takes a click." };
+const WORD_NOTE = {
+  true: `When a step pays, deletes, runs a command or could change ${APP_NAME}'s own settings, the card shows a word. Say go with that word, as in "go maple". A web page or a video that is playing can't answer for you, because it doesn't know the word.`,
+  false: "Off. A plain go answers every card, so sound from a web page or a video could answer for you." };
 const ASK_NOTES = {
   sending: { ask: "Every step that sends, submits, books, pays or deletes waits for your Go.",
              auto: "On. It clicks and types by itself, and stops before anything that sends, submits, books, pays or deletes." },
@@ -634,7 +643,9 @@ function renderSettings() {
   $("ask-before").disabled = !s.auto_mode;
   $("auto-note").textContent = s.auto_mode ? level.auto : "Off. Every click and keystroke asks you first.";
   $("ask-note").textContent = s.auto_mode ? level.ask : "This counts only while Auto mode is on.";
-  $("confirm-note").textContent = CLICK_NOTE;
+  $("confirm-note").textContent = VOICE_NOTE[Boolean(s.voice_confirm)];
+  $("go-word").disabled = !s.voice_confirm;
+  $("word-note").textContent = s.voice_confirm ? WORD_NOTE[s.go_word !== false] : "This counts only while Spoken yes and no is on.";
   $("voice-note").textContent = {
     app: "Hold Talk on this page and speak. A script that posts text here works the same way.",
     handy: "Handy's hook sends each transcript here. " + (s.wake_words.length
@@ -1030,7 +1041,7 @@ function flash(text) {                 // a word in the status line when nothing
 async function command(text, via = "typed") {
   try {
     const res = await api("POST", "/voice/command", { text, via });
-    if (res.needs_click) flash("This one needs a click on Go");
+    if (res.needs_word) flash("Say go and the word on the card");
     return true;
   } catch (err) {
     flash(err.message);
@@ -1116,7 +1127,7 @@ async function micStop(discard) {
     const data = await res.json().catch(() => ({}));
     if (data.heard) flash("Heard: " + data.heard);
     else flash(data.error || data.message || "I didn't catch that.");
-    if (data.needs_click) flash("This one needs a click on Go");
+    if (data.needs_word) flash("Say go and the word on the card");
   } catch (err) {
     flash(`${APP_NAME} isn't answering.`);
   }

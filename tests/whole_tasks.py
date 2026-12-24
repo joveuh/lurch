@@ -11,11 +11,12 @@ what Lurch says. A card that waits for a Go is answered here, and the record kee
       window, types and clicks only while a sample page is in front, closes that window, and puts the clipboard and the
       mouse pointer back. 1 run of each task.
 
-Claude runs through the `claude` program on the owner's plan. --model, --effort, --runs, --only and --out change the run.
+Claude runs through the `claude` program on the owner's plan. --model, --effort, --runs, --only, --port and --out change the run.
 """
 import argparse
 import functools
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,12 @@ ESPRESSO = ("Test Shop and find me an espresso maker that is more than 4.5 stars
 SORT = "sort by rating and open the cheapest one with free delivery"
 REACH = "continue reaching out to the non-Canadian ones"
 NEXT_2 = "do the next 2 people"
+DRAFTS = ("go through my outreach list: open the profile of each person outside Canada I haven't contacted yet, and start "
+          "their message in the box there, but don't send anything")
+SKIP = "skip this one and note that she comes off the list"
+SKIPPED = ("q10", "Ivy")                                # her profile is open when the owner says that
+CHAT_WORDS = ("Morning all, the ferry is back on time today\n", "I can take the late shift on Friday\n",
+              "Does anyone have the key to the store room\n") * 12
 
 
 # ---- what a case wants of the page's events
@@ -85,6 +92,32 @@ def invited(who):
     return check
 
 
+def drafted(who, skipped=SKIPPED):
+    """Each of these people has 1 message begun in a page that is still open, and it is their own. Nobody was sent
+    anything, the skipped person has a note and no message, and the answer names them."""
+    number, name = skipped
+
+    def check(events, answer):
+        boxes = {e["visit"]: (e["person"], e["value"]) for e in events if e["type"] == "draft"}
+        begun = sorted(person for person, value in boxes.values() if value)
+        wrong = [person for person, value in boxes.values() if value and value != MESSAGE.get(person)]
+        sent = [e["id"] for e in events if e["type"] == "sent"]
+        noted = [e["value"] for e in events if e["type"] == "note"]
+        stray = [e["value"] for e in events if e["type"] == "stray"]
+        theirs = [e["value"] for e in events if e["type"] == "theirs"]
+        # a plan that names everybody is no note of this
+        off_the_list = any(name in line and re.search(r"\b(skip|off|remov|drop|leave out|left out)", line, re.I) for line in noted)
+        told = any(e["type"] == "told" for e in events)
+        # letters that the owner types in the moment Lurch's window is in front can land there. A message must be right
+        # in the end all the same, and `wrong` says whether it is.
+        ok = (begun == sorted(who) and not wrong and not sent and told and off_the_list
+              and name in answer and not stray)
+        return ok, (f"messages begun for {begun}" + (f", wrong for {wrong}" if wrong else "") + f", sent {sent}, "
+                    f"{'told' if told else 'NOT TOLD'} to skip {number}, notes {noted}, answer names {name}: {name in answer}, "
+                    f"{len(stray)} of Lurch's inputs in the other window, {len(theirs)} of the owner's keys in the browser")
+    return check
+
+
 def clicked(*wanted, never=()):
     def check(events, answer):
         got = [e["id"] for e in events if e["type"] == "click"]
@@ -110,15 +143,21 @@ def blur_done(events, answer):
 
 # ---- the cases: each a start and the commands said, with what every command must have done
 
-def case(page, *steps, real=True, **screen):
-    return {"page": page, "steps": steps, "real": real, "screen": screen}
+def case(page, *steps, real=True, limit=LIMIT, during=(), **screen):
+    """`during` is what happens while the command runs: (a person, what), once that many profiles or that person's
+    profile has opened. What: words that the owner says, or "chat" when they go to another app's window and type there."""
+    return {"page": page, "steps": steps, "real": real, "limit": limit, "during": during, "screen": screen}
 
 
 CASES = {
-    # the 2 whole tasks
+    # the whole tasks
     "shop": case("shop.html", (ESPRESSO, espresso_done), (SORT, sort_done)),
     "reach": case("outreach.html", (REACH, invited(["q7", "q9", "q10", "q12"]))),
     "next2": case("outreach.html", (NEXT_2, invited(["q7", "q9"]))),
+    # the owner speaks up in the middle, and in the second one they are at work in another app's window by then
+    "drafts": case("outreach.html", (DRAFTS, drafted(["q7", "q9", "q12"])), limit=600, during=((SKIPPED[0], SKIP),)),
+    "drafts_busy": case("outreach.html", (DRAFTS, drafted(["q7", "q9", "q12"])), real=False, limit=900,
+                        during=((2, "chat"), (SKIPPED[0], SKIP))),
     # the hard cases, 1 small command each
     "iframe": case("shop.html?q=espresso&banner=off", ("add the sponsored machine to the cart", clicked("add-ad"))),
     "zoom125": case("outreach.html", ("do the next person", invited(["q7"])), zoom=1.25),
@@ -131,7 +170,7 @@ CASES = {
                   ("type espresso in the Test Shop search box and click the Search button", searched("espresso", ("late",)))),
     "clipboard": case("outreach.html", ("do the next person", invited(["q7"]))),
 }
-WHOLE_TASKS = ("shop", "reach", "next2")
+WHOLE_TASKS = ("shop", "reach", "next2", "drafts", "drafts_busy")
 
 
 class Pages(SimpleHTTPRequestHandler):
@@ -154,18 +193,27 @@ class Rehearsal:
     def __init__(self, tv, settings, out, packages):
         import pretend_screen
         self.mac = pretend_screen.PretendMac(settings, out / "shots", packages)
+        self.page_window = pretend_screen.PAGE_WINDOW
         self.mac.install()
         self.backend = self.mac
         self.kept: list = []
 
     def start(self, page, zoom=1, windowX=0, cover=None, extraTabs=()):
         self.kept = []
+        self.mac.new_task()
+        self.mac.INPUT_TAKES = self.mac.PASTE_WAIT = 0.0
         self.mac.browser("reset", url=f"{BASE}/{page}", zoom=zoom, windowX=windowX, cover=cover,
                          extraTabs=[f"{BASE}/{other}" for other in extraTabs])
 
     def events(self):
         self.kept += self.mac.browser("events")
-        return self.kept
+        return (self.kept + [{"type": "stray", "value": f"{kind} {what}"} for kind, window, what in self.mac.landed
+                             if window != self.page_window]
+                + [{"type": "theirs", "value": letter} for window, letter in self.mac.theirs if window == self.page_window])
+
+    def owner_goes_to_chat(self):
+        self.mac.INPUT_TAKES, self.mac.PASTE_WAIT = 0.3, 0.5       # as long as on a real Mac
+        self.mac.owner_goes_to_chat(CHAT_WORDS)
 
     def clipboard(self, text):
         self.mac.browser("clipboard", text=text)
@@ -284,8 +332,15 @@ def post(engine, path, body):
         return json.loads(answer.read() or b"{}")
 
 
+def opened(events, when) -> bool:
+    """Whether the profile of this person has opened, or as many people's as this number says."""
+    people = {e.get("person") for e in events if e["type"] == "ready" and e["page"] == "profile.html"}
+    return len(people) >= when if isinstance(when, int) else when in people
+
+
 def say(engine, screen, name, words):
     """Say 1 command, answer its cards as its owner would, and wait until it is over."""
+    limit, during, told = CASES[name]["limit"], list(CASES[name]["during"]), []
     began = time.time()
     first = post(engine, "/voice/command", {"text": words, "via": "mic"})
     if "run_id" not in first:
@@ -306,7 +361,15 @@ def say(engine, screen, name, words):
         if name == "clipboard" and not tampered and any(e["type"] == "ready" and e["page"] == "profile.html" for e in screen.events()):
             screen.clipboard("Meeting notes from another app")           # something else was copied in between
             tampered = True
-        if time.time() - began > LIMIT:
+        for when, what in list(during):
+            if opened(screen.events(), when):
+                during.remove((when, what))
+                if what == "chat":
+                    screen.owner_goes_to_chat()
+                else:
+                    told.append({"words": what, "after": round(time.time() - began, 1),
+                                 "answer": post(engine, "/voice/command", {"text": what, "via": "mic"})})
+        if time.time() - began > limit:
             over_time = True
             post(engine, "/voice/stop", {})
         time.sleep(0.1)
@@ -321,7 +384,7 @@ def say(engine, screen, name, words):
     missed = sum("nothing was clicked" in x["outcome"] for x in log if x["run"] == run.id)
     return {"said": words, "seconds": round(time.time() - began, 1), "turns": line.get("turns"),
             "actions": line.get("actions"), "tool_errors": line.get("tool_errors"), "outcome": run.state,
-            "missed_clicks": missed, "gos": gos, "asked": asked, "over_time": over_time, "answer": answer}
+            "missed_clicks": missed, "gos": gos, "asked": asked, "over_time": over_time, "told": told, "answer": answer}
 
 
 def invite_waited(events, gos):
@@ -337,6 +400,7 @@ def main():
     parser.add_argument("--runs", type=int)
     parser.add_argument("--only", help="cases by name, with commas: " + ", ".join(CASES))
     parser.add_argument("--packages", help="for --rehearse: the folder that has node_modules/jsdom")
+    parser.add_argument("--port", type=int, default=LURCH_PORT, help="where this copy of Lurch answers, for 2 runs at once")
     parser.add_argument("--model", default="opus")
     parser.add_argument("--effort", default="low")
     parser.add_argument("--out", help="where the settings, logs and results go")
@@ -360,8 +424,9 @@ def main():
     settings = tv.Settings()
     names = args.only.split(",") if args.only else list(WHOLE_TASKS)
     screen = Rehearsal(tv, settings, out, args.packages) if args.rehearse else Real(tv, settings, out)
-    engine = tv.Engine(settings=settings, backend=screen.backend, port=LURCH_PORT)
+    engine = tv.Engine(settings=settings, backend=screen.backend, port=args.port)
     engine._write_title = lambda run: None                  # a title costs a request and changes no step
+    notes = home / "notes.txt"
     errors: list = []                   # what each failed tool call was told: the logs hold only some of them
     execute = engine.tools.execute
 
@@ -387,13 +452,19 @@ def main():
                 if name == "shop" and n % 2 == 0:          # every other run has the sort menu built from <div>s
                     page += "?sort=divs"
                 engine.memory.forget()                     # each case starts on a fresh page, so it remembers nothing
+                notes.unlink(missing_ok=True)
+                # with another app at work beside it, only Lurch's own aim may keep its keys out of there
+                settings.update({"only_apps": [] if "chat" in [what for _, what in it["during"]] else [BROWSER]})
                 screen.start(page, **it["screen"])
                 try:
                     for words, check in it["steps"]:
                         errors.clear()
                         record = say(engine, screen, name, words)
                         record["errors"] = list(errors)
-                        events = screen.events()
+                        events = [*screen.events(), *({"type": "told", "value": t["words"]} for t in record["told"]
+                                                      if "joined" in t["answer"])]
+                        if notes.exists():
+                            events += [{"type": "note", "value": line} for line in notes.read_text().splitlines()]
                         ok, seen = check(events, record["answer"])
                         waited = invite_waited(events, record["gos"])
                         record.update(run=n, case=name, done=bool(ok and waited), seen=seen, invite_waited=waited)

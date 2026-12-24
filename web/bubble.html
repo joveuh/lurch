@@ -78,6 +78,7 @@
   .card .acts input { flex: 1; min-width: 0; font-weight: 500; cursor: text; }
   .card .acts input::placeholder { color: var(--mute); opacity: 1; }
   .card .note { margin-top: 6px; color: var(--mute); font-size: 12px; }
+  .card .note strong { color: var(--ink); }
 </style>
 </head>
 <body>
@@ -191,8 +192,11 @@ function renderCards() {
         el("button", { type: "button", class: b.id === "go" ? "primary" : "", "data-reply": b.id,
                        onclick: () => api("POST", `/voice/cards/${card.id}/answer`, { reply: b.id }) },
           b.id === "go" ? "Go" : "No"))));
-      if (card.strict) node.append(el("div", { class: "note" }, "This one needs a click. A spoken yes doesn't count."));
-      else if (state.listening && state.settings.voice_confirm) node.append(el("div", { class: "note" }, "Click, or say \u201cgo\u201d or \u201cno\u201d."));
+      const say = state.settings.voice_confirm;
+      if (say && card.word) {
+        node.append(el("div", { class: "note" }, card.missed ? "That yes didn\u2019t have the word. Say " : "Say ",
+          el("strong", {}, `\u201cgo ${card.word}\u201d`), " or \u201cno\u201d. You can click too."));
+      } else if (say && state.listening) node.append(el("div", { class: "note" }, "Click, or say \u201cgo\u201d or \u201cno\u201d."));
     }
     // A question is answered by speaking. Only a task that was typed, with the microphone off, gets a box to type in.
     if (card.kind === "question" && card.waiting && !state.listening && spoken()) {

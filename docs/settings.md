@@ -4,7 +4,7 @@ Lurch keeps its settings in `~/.lurch/settings.json`. Most people only need the 
 
 To change the file by hand, quit Lurch first, save the file, then open Lurch again. Lurch reads the file when it starts and writes it again when you change something in the window, so an edit made while it runs is lost.
 
-If your edit lets Lurch do more without asking, Lurch keeps the stricter setting when it opens and shows a card. Click **Go** to use your edit. This holds for the settings under [Safety](#safety), for `allowed_origins`, and for `claude_bin`, `peekaboo_bin`, `handy_bin`, `say_bin` and `transcribe_cmd`. An edit that makes Lurch more careful counts at once.
+If your edit lets Lurch do more without asking, Lurch keeps the stricter setting when it opens and shows a card. Answer **Go** to use your edit. This holds for the settings under [Safety](#safety), for `allowed_origins`, and for `claude_bin`, `peekaboo_bin`, `handy_bin`, `say_bin` and `transcribe_cmd`. An edit that makes Lurch more careful counts at once.
 
 **Window** means the settings window can change it. **File** means you change it in the file.
 
@@ -47,7 +47,8 @@ If your edit lets Lurch do more without asking, Lurch keeps the stricter setting
 |---|---|---|---|
 | `auto_mode` | Off means every step that acts asks first | on | Window |
 | `ask_before` | Which steps wait for a Go in a task you gave yourself: `sending`, `paying` or `nothing`. [What each one means](../README.md#what-waits-for-your-go) | `sending` | Window |
-| `voice_confirm` | A spoken "go" or "cancel" answers a question | on | Window |
+| `voice_confirm` | A spoken "go" or "no" answers a card. Off means every card takes a click | on | Window |
+| `go_word` | A card for a step that pays, deletes, runs a command or could change Lurch's own settings shows a word, and a spoken go counts only with it: "go maple". Off means a plain "go" answers every card | on | Window |
 | `stop_words` | Words in a button or menu name that make it ask. `invite` always does, on this list or not | 33 words, such as `send` and `pay` | File |
 | `always_ask_apps` | Apps where every step asks. Closing, minimizing or hiding System Settings is the 1 exception | System Settings, terminals and 4 more | File |
 | `blocked_apps` | Apps it never looks at or touches | 7 password managers | File |
@@ -56,7 +57,8 @@ If your edit lets Lurch do more without asking, Lurch keeps the stricter setting
 | `enter_runs_apps` | Editors where Return asks, because it can run a command | 12 editors | File |
 | `browser_apps` | Browsers: a web address opens only in one of these, and Return asks there unless a search box has the cursor | 29 browsers | File |
 | `delete_asks_apps` | Apps where the Delete key asks | Mail, Photos, Finder and 5 more | File |
-| `max_actions`, `max_minutes` | How much 1 command may do before it asks whether to go on | 40 actions, 5 minutes | File |
+| `max_actions`, `max_minutes` | How much 1 command may do before it can ask whether to go on. A task from an outside agent, a script or another web page asks here. A task you gave goes on by itself while its last 10 steps (or `max_actions` steps, when that is fewer) brought a new note, new text on the screen or a new page | 40 actions, 5 minutes | File |
+| `max_total_actions`, `max_total_minutes` | Where a task you gave asks even while it finds new things. A value no higher than `max_actions` or `max_minutes` turns going on by itself off for that limit | 400 actions, 60 minutes | File |
 
 Another web page can only make one of these stricter, such as turning `auto_mode` off, even when it has the token. Setting it back takes Lurch's own window or the file.
 
@@ -70,6 +72,7 @@ A list in the file replaces the whole built-in list. Copy the built-in one from 
 | `step_aside` | A command given in the settings window goes to the app behind it | on | Window |
 | `notify` | A macOS notification when a question waits for you | on | Window |
 | `auto_look` | Looks at the screen again after each step | on | File |
+| `keep_steps` | Keeps the steps and the answers of the newest 20 tasks in `~/.lurch/runs`. Off, the next task to end deletes them | on | File |
 | `peekaboo_bin`, `claude_bin`, `handy_bin`, `say_bin` | Where those programs are | their names | File |
 | `peekaboo_capture_engine` | How Peekaboo takes a picture. `auto` lets Peekaboo choose | empty | File |
 | `allowed_origins` | Web pages on this Mac that may ask for the token. [How to allow one](../README.md#let-a-web-page-use-lurch) | none | File |

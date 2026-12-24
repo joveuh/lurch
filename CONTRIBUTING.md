@@ -23,7 +23,7 @@ python3 lurch.py quit --port 36610
 In practice mode, Lurch works on a pretend screen inside the program. Nothing on your real screen is read, clicked or typed into.
 
 - Use `--dry-run` with `lurch.py`, or `--practice` with the Mac app, for every check while you develop.
-- A new test never touches the real screen, the microphone, a real model or any network address outside your Mac. The tests have stand-ins for all of them in `tests/test_lurch.py`.
+- A new test never touches the real screen, the microphone, a real model or any network address outside your Mac. The tests have stand-ins for all of them in `tests/test_lurch.py`. Tests don't see which apps your Mac has either, because a test that counts on them fails on a Mac with other apps. A test that needs apps names them, as `tests/test_app_names.py` does.
 - When a change can only be proved on a real screen, say so in the pull request, and say whether you tried it.
 
 Give your test copy its own settings folder, so it can't change the settings you use every day:
@@ -64,7 +64,21 @@ LURCH_WEBTEST=~/lurch-webtest python3 -m unittest discover -s tests
 python3 tests/whole_tasks.py --rehearse --packages ~/lurch-webtest
 ```
 
+2 of the tasks begin a message to each person who still has to hear from you and send none. In the middle, the owner says to skip 1 person and to note that she comes off the list. `drafts` is that task alone. In `drafts_busy`, the owner is also at work in a chat window that covers the browser, and none of Lurch's keys and clicks may reach it. To run only these 2, 3 times each:
+
+```bash
+python3 tests/whole_tasks.py --rehearse --packages ~/lurch-webtest --only drafts,drafts_busy --runs 3
+```
+
 Without `--rehearse --packages ~/lurch-webtest` it runs once in a real Brave window. Start that from a terminal that has Screen Recording and Accessibility. It opens a window of its own, works only while one of its pages is in front, closes the window at the end, and puts your clipboard and mouse pointer back.
+
+## Try typing beside the owner
+
+`tests/real_shared_keyboard.py` checks on the real screen that Lurch's keys reach its own window while another one is in front. It opens 2 empty text files of its own in TextEdit, asks before it starts, and takes about 2 minutes. Start it from a terminal that has Screen Recording and Accessibility, and leave the mouse and the keyboard alone until it is done:
+
+```bash
+python3 tests/real_shared_keyboard.py
+```
 
 ## Try whole conversations
 

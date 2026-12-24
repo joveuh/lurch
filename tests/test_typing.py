@@ -48,6 +48,7 @@ class Notes(tv.PeekabooBackend):
         """A new look, after which Peekaboo types, or refuses to with these words."""
         self._process, self.snapshot, self.refusal = (NOTES, "/System/Applications/Notes.app"), "S", refusal
         self.sent, self.text = [], []
+        self._work = {"id": None, "pid": NOTES, "bundle": self._process[1], "app": "Notes", "title": "", "frame": WINDOW}
 
     def front_app(self):
         self._process = (self.now, "")
@@ -90,24 +91,31 @@ class Typing(unittest.TestCase):
                         tv.ToolError("The screen tool failed: Element went away")):
             with self.subTest(failure=str(failure)):
                 self.mac.look(failure)
-                with self.assertRaises(type(failure)) as caught:
+                with self.assertRaises(tv.ToolError) as caught:
                     self.mac.act("type_text", {"text": "milk", "press_return": True})
-                self.assertIs(caught.exception, failure)
+                if "went away" in str(failure):
+                    self.assertIs(caught.exception, failure)
+                else:                               # how much of it arrived can't be read here, so it says that
+                    self.assertIsInstance(caught.exception, tv.Unconfirmed)
+                    self.assertIn("Typing stopped partway. " + ("At least 3" if PARTLY in str(failure) else "Up to 4")
+                                  + " of the 4 characters went out, meant for the window of Notes",
+                                  str(caught.exception))
                 self.assertEqual(self.mac.sent, [IN_THE_WINDOW])                    # and no Return either
 
     def test_nothing_is_typed_into_a_window_that_wasnt_looked_at(self):
-        for now, front in ((MAIL, tuple(WINDOW)),               # another app came to the front
-                           (None, tuple(WINDOW)),               # macOS doesn't say which one is
-                           (NOTES, (300, 200, 400, 260)),       # another window of Notes did, such as a question
-                           (NOTES, None)):                      # Notes doesn't answer
+        for now, front, says in (
+                (MAIL, tuple(WINDOW), "Mail is in front"),                      # another app came to the front
+                (None, tuple(WINDOW), "Mail is in front"),                      # macOS doesn't say which process it is
+                (NOTES, (300, 200, 400, 260), "another window of Notes is in front"),       # such as a question
+                (NOTES, None, "another window of Notes is in front")):          # Notes doesn't answer
             with self.subTest(now=now, front=front):
                 self.mac.look(tv.ToolError(FOCUS))
                 self.mac.now, self.front = now, front
                 with self.assertRaises(tv.ToolError) as caught:
                     self.mac.act("type_text", {"text": "milk", "press_return": True})
-                self.assertEqual(str(caught.exception), "I can't tell whether the keyboard is still in that window, so "
-                                                        "nothing was typed. Call see, click the text field, then type.")
-                self.assertEqual(self.mac.sent, [IN_THE_WINDOW])
+                self.assertEqual(str(caught.exception), f"Since your latest look something has changed: {says}. So "
+                                                        "nothing was typed. Call see, then go on from what it shows.")
+                self.assertEqual(self.mac.sent, [])
 
 
 class WhatTheLogSays(Base):

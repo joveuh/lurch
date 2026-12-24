@@ -1,4 +1,4 @@
-"""No test may reach the settings folder, the login items or the screen of the person who runs the tests."""
+"""No test may reach the settings folder, the login items, the apps or the screen of the person who runs the tests."""
 import os
 import pwd
 import re
@@ -48,6 +48,13 @@ class SealTests(unittest.TestCase):
             self.assertTrue(seal, f"{file.name} never imports scratch_home")
             self.assertTrue(server, f"{file.name} never imports the server")
             self.assertLess(seal.start(), server.start(), f"{file.name} imports the server before scratch_home")
+
+
+class InstalledAppTests(unittest.TestCase):
+    """Which apps are installed decides what a name means, and that differs from Mac to Mac."""
+
+    def test_no_test_sees_the_apps_of_the_mac_it_runs_on(self):
+        self.assertEqual(tv.PeekabooBackend(tv.Settings(), Path(SCRATCH_HOME) / "shots").installed_apps(), [])
 
 
 class NotificationTests(unittest.TestCase):

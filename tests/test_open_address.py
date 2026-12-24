@@ -140,7 +140,7 @@ class MacTests(Base):
     def test_a_browser_that_never_comes_to_the_front_is_unclear(self):
         with self.assertRaises(tv.Unconfirmed) as failed:
             self.mac.act("open_address", {"address": SEARCH, "app": "Stays Behind"})
-        self.assertEqual(str(failed.exception), "The address went to Stays Behind, but Stays Behind isn't in front.")
+        self.assertEqual(str(failed.exception), "The address went to Stays Behind, but Notes is in front.")
 
     def test_the_usual_browser_is_the_one_macos_names(self):
         for says, code, name in (("/Applications/Brave Browser.app\n", 0, "Brave Browser"), ("", 1, None), ("\n", 0, None)):

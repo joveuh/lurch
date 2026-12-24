@@ -244,7 +244,23 @@ async function askBefore() {
   assert.equal(select.value, 'sending')
   assert.equal($('#ask-note').textContent, 'Every step that sends, submits, books, pays or deletes waits for your Go.')
   assert.match($('#auto-note').textContent, /stops before anything that sends, submits, books, pays or deletes/)
-  assert.match($('#confirm-note').textContent, /Paying, deleting, running a command and changing Lurch's own settings always take a click/)
+  assert.equal($('#confirm-note').textContent, 'Say go or no to answer a card.')
+  const word = $('#go-word'), voice = $('#voice-confirm')
+  assert.ok(word.checked)
+  assert.match($('#word-note').textContent, /pays, deletes, runs a command or could change Lurch's own settings, the card shows a word/)
+  word.checked = false
+  change(word)
+  await waitFor('the word to be off', async () => (await settings()).go_word === false)
+  await waitFor('its note', () => $('#word-note').textContent.startsWith('Off. A plain go answers every card'))
+  word.checked = true
+  change(word)
+  await waitFor('the word to be on again', async () => (await settings()).go_word === true)
+  voice.checked = false
+  change(voice)
+  await waitFor('both notes', () => word.disabled && $('#confirm-note').textContent === 'Off. Every card takes a click.')
+  voice.checked = true
+  change(voice)
+  await waitFor('spoken answers to be on again', () => !word.disabled)
   await pick('paying')
   await waitFor('its note', () => $('#ask-note').textContent
     === 'Your command is the Go for sending and submitting. Booking, paying and deleting still wait for you.')

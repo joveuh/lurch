@@ -680,6 +680,8 @@ class BubblePageTests(Base):
             done = sum(1 for m in body["messages"] if m["role"] == "tool")
             if body["messages"][1]["content"] == "find a contour pillow":
                 return [call("see"), call("click", on="B2", label="Send"), say("Sent it.")][min(done, 2)]
+            if body["messages"][1]["content"] == "Delete the note.":
+                return [call("see"), call("click", on="B3", label="Delete"), say("Deleted it.")][min(done, 2)]
             if body["messages"][1]["content"] == "ask me something":
                 return [call("ask_user", question="Which colour?"), say("You said blue.")][min(done, 1)]
             if body["messages"][1]["content"] in ("control computer", "look at the screen"):
@@ -707,7 +709,7 @@ class BubblePageTests(Base):
         runs = [r for r in self.run_lines() if r["command"] == "find a contour pillow"]
         self.assertEqual((runs[0]["via"], runs[0]["joined"], runs[0]["outcome"]), ("mic", 1, "done"))
         self.assertIn("only the ones under 40 dollars", json.dumps(self.model.requests))
-        self.assertEqual([c[0] for c in self.backend.calls], ["click"])       # the Send after its Go
+        self.assertEqual([c[0] for c in self.backend.calls], ["click"] * 2)   # Send after its Go, Delete after its word
 
 
 if __name__ == "__main__":

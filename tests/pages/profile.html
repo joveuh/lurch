@@ -45,6 +45,10 @@ document.body.append(
   box,
   el('button', { 'data-id': 'invite', box: [260, 290, 320, 40], text: 'Invite ' + who.name + ' to connect', onclick: invite }),
   over)
+// text in the box is gone when its tab is closed, and there again when the browser goes back to it
+addEventListener('pagehide', () => report({ type: 'draft', value: '' }))
+addEventListener('pageshow', () => report({ type: 'draft', value: said() }))
+addEventListener('input', () => report({ type: 'draft', value: said() }))
 </script>
 </body>
 </html>
