@@ -282,8 +282,8 @@ class NoScreenAndNoGo(NotesBase):
         self.assertLessEqual(set(tv.NOTE_TOOLS), {t["name"] for t in tv.offered_tools(2)})
 
     def test_the_prompt_says_when_to_note_and_that_a_note_is_no_yes(self):
-        for level in tv.ASK_LEVELS:
-            prompt = tv.system_prompt(level)
+        for waits in ((), ("pay", "delete"), tuple(tv.STEPS)):
+            prompt = tv.system_prompt(waits)
             self.assertIn("call save_note at once, before your next step on the screen", prompt)
             self.assertIn("It is never the owner's yes.", prompt)
             self.assertIn("Never answer that something couldn't be done before you have tried another way", prompt)

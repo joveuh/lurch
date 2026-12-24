@@ -32,7 +32,8 @@ os.environ["PATH"] = _programs + os.pathsep + os.environ.get("PATH", "/usr/bin:/
 import lurch  # noqa: E402  the home folder above has to be there first
 
 REAL = {name: getattr(lurch, name) for name in ("seconds_since", "secure_input", "keyboard_owner", "focused_field",
-                                                "insert_text", "press_at", "screen_windows", "front_frame", "on_top", "at_point", "Clipboard")}
+                                                "insert_text", "press_at", "screen_windows", "front_frame", "on_top", "at_point", "Clipboard",
+                                                "unseen_processes", "press_shortcut", "leave_menu")}
 lurch.seconds_since = lambda events: None
 lurch.secure_input = lurch.keyboard_owner = lambda: None
 lurch.focused_field = lambda pid: None
@@ -41,6 +42,9 @@ lurch.press_at = lambda pid, points, frame, window, known: None
 lurch.screen_windows = lambda: []
 lurch.front_frame = lurch.on_top = lambda *_: None
 lurch.at_point = lambda pid, point: []
+lurch.unseen_processes = lambda: {}
+lurch.press_shortcut = lambda pid, keys: False
+lurch.leave_menu = lambda pid, path: (True, None, "", [])
 lurch.PeekabooBackend.APP_FOLDERS = ()
 
 

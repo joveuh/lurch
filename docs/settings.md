@@ -46,9 +46,11 @@ If your edit lets Lurch do more without asking, Lurch keeps the stricter setting
 | Setting | What it does | Default | Where |
 |---|---|---|---|
 | `auto_mode` | Off means every step that acts asks first | on | Window |
-| `ask_before` | Which steps wait for a Go in a task you gave yourself: `sending`, `paying` or `nothing`. [What each one means](../README.md#what-waits-for-your-go) | `sending` | Window |
+| `step_search` | What happens with a search: `do` (no card), `ask` (a card) or `word` (a card whose spoken go needs the word on it). [What each kind of step covers](../README.md#what-waits-for-your-go) | `do` | Window |
+| `step_message`, `step_post`, `step_form`, `step_invite`, `step_agree`, `step_book`, `step_quit` | The same 3 choices for sending, posting, submitting a form, inviting, signing in or confirming, booking, and quitting an app | `ask` | Window |
+| `step_pay`, `step_delete`, `step_restart` | The same 3 choices for paying, for deleting, and for restarting, shutting down or logging out | `word` | Window |
+| `step_own` | The same 3 choices for the words you added to `stop_words` | `ask` | Window, once you added a word |
 | `voice_confirm` | A spoken "go" or "no" answers a card. Off means every card takes a click | on | Window |
-| `go_word` | A card for a step that pays, deletes, runs a command or could change Lurch's own settings shows a word, and a spoken go counts only with it: "go maple". Off means a plain "go" answers every card | on | Window |
 | `stop_words` | Words in a button or menu name that make it ask. `invite` always does, on this list or not | 33 words, such as `send` and `pay` | File |
 | `always_ask_apps` | Apps where every step asks. Closing, minimizing or hiding System Settings is the 1 exception | System Settings, terminals and 4 more | File |
 | `blocked_apps` | Apps it never looks at or touches | 7 password managers | File |

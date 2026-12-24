@@ -25,6 +25,7 @@ from test_lurch import Base, call, say  # noqa: E402
 
 NOTES, CHAT, LURCH, SLACK, TIMER = 11, 22, 33, 44, 55
 APPS = {NOTES: "Notes", CHAT: "Chat", LURCH: "Lurch", SLACK: "Slack", TIMER: "Timer"}
+ENDLESS = "a" * 5000                            # typing for 100 seconds: no busy Mac makes a test outlast it
 CHROMIUM = (SLACK,)
 NOTE, OTHER = 101, 201                      # the window Lurch works in, and the owner's
 FIELD = (20, 100, 400, 300)                 # the text field of each window
@@ -319,7 +320,7 @@ class TypingBesideTheOwner(Shared):
         self.mac.inserts = False
         self.mac.by_id(NOTE)["text"] = "eggs"                           # so writing the field anew is out as well
         self.mac.owner_clicks_into(OTHER)
-        self.mac.owner_types("a" * 200, every=0.02)
+        self.mac.owner_types(ENDLESS, every=0.02)
         for tool, args in (("type_text", {"text": "milk"}), ("press", {"key": "return"}), ("hotkey", {"keys": "cmd,w"}),
                            ("scroll", {}), ("menu_click", {"app": "Notes", "path": "File > Close"}),
                            ("open_app", {"name": "Notes"})):
@@ -389,7 +390,7 @@ class TypingThatIsCutShort(Shared):
     def test_letters_that_strayed_are_counted_and_never_taken_back(self):
         """A click in the middle of a part: Peekaboo has the part already, so its last letters land beside it."""
         self.mac.snapshot, self.mac.cut_after = None, 150
-        self.mac.during["type"] = lambda: (self.mac.owner_clicks_into(OTHER), self.mac.owner_types("a" * 200, every=0.02))
+        self.mac.during["type"] = lambda: (self.mac.owner_clicks_into(OTHER), self.mac.owner_types(ENDLESS, every=0.02))
         said = self.refusal("type_text", tv.Unconfirmed, text=self.LONG)
         strayed = len(self.text(OTHER))
         self.assertGreater(strayed, 0)
@@ -420,7 +421,7 @@ class TypingThatIsCutShort(Shared):
         def then_they_leave(text, fresh):
             letters(text, fresh)
             self.mac.owner_clicks_into(OTHER)
-            self.mac.owner_types("a" * 200, every=0.02)
+            self.mac.owner_types(ENDLESS, every=0.02)
         with mock.patch.object(self.mac, "_letters", side_effect=then_they_leave):
             said = self.refusal("type_text", tv.Unconfirmed, text="milk", press_return=True)
         self.assertEqual((self.text(), "return" in self.keys()), ("milk", False))
@@ -526,7 +527,7 @@ class WhoHasTheKeyboard(Shared):
 
     def test_stop_ends_the_wait(self):
         self.mac.owner_clicks_into(OTHER)
-        self.mac.owner_types("a" * 200, every=0.02)
+        self.mac.owner_types(ENDLESS, every=0.02)
         self.mac.should_stop = lambda: True
         with self.assertRaises(tv.Stopped):
             self.mac.act("press", {"key": "return"})
@@ -739,7 +740,7 @@ class TheOwnersClipboard(Shared):
         time.sleep(0.2)                         # as after any step: the owner's next key can be told from Lurch's
         number = self.mac.board.number
         self.mac.owner_clicks_into(OTHER)
-        self.mac.owner_types("a" * 200, every=0.02)
+        self.mac.owner_types(ENDLESS, every=0.02)
         self.assertIn("nothing was pressed", self.refusal("hotkey", keys="cmd,v", clipboard="pastes"))
         self.mac.plan.clear()
         self.mac.last.clear()
@@ -942,6 +943,12 @@ class LooksAtTheWrongWindow(Shared):
 
 
 class TheOwnersHands(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0                       # a clock of the tests' own: a busy Mac takes longer than these moments
+        clock = mock.patch.object(tv.time, "time", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
     def test_lurchs_own_input_isnt_the_owners(self):
         ago = {"keys": 100.0, "buttons": 100.0, "moves": 100.0}
         with mock.patch.object(tv, "seconds_since",
@@ -957,14 +964,13 @@ class TheOwnersHands(unittest.TestCase):
             self.assertFalse(hands.acted_since(start - 1, "keys"))
 
     def test_what_gave_the_command_doesnt_count(self):
-        now = [1000.0]                          # a clock of the test's own: a busy Mac takes longer than these moments
-        with mock.patch.object(tv.time, "time", lambda: now[0]), mock.patch.object(tv, "seconds_since", return_value=0.01):
+        with mock.patch.object(tv, "seconds_since", return_value=0.01):
             hands = tv.Hands()
             hands.begin()
             with mock.patch.object(tv, "seconds_since", return_value=0.05):
                 self.assertFalse(hands.busy(1.0))
             self.assertFalse(hands.busy(1.0))
-            now[0] += 0.03
+            self.now += 0.03
             self.assertTrue(hands.busy(1.0))
 
     def test_a_mac_that_wont_say_counts_as_nobody_there(self):

@@ -182,7 +182,7 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     # helpers
-    def wait_for(self, predicate, timeout=30.0, what="condition"):      # a slow Mac needs the room; a pass never waits for it
+    def wait_for(self, predicate, timeout=120.0, what="condition"):      # a slow Mac needs the room; a pass never waits for it
         end = time.time() + timeout
         while time.time() < end:
             value = predicate()
@@ -364,7 +364,7 @@ class PolicyTests(Base):
         # in a browser Return can submit a form, so it goes ahead only when a search box has the cursor
         self.assertEqual(self.decide("type_text", front="Safari", text="weather", press_return=True), "ask")
         self.assertEqual(tv.decide("type_text", {"text": "weather", "press_return": True}, settings=self.settings,
-                                   front_app="Safari", element_label=None, focus="search")[0], "allow")
+                                   front_app="Safari", element_label=None, focus="search", own=True)[0], "allow")
         self.assertEqual(tv.decide("press", {"key": "return"}, settings=self.settings,
                                    front_app="Google Chrome", element_label=None, focus="field")[0], "ask")
 
@@ -416,22 +416,23 @@ class LocalLoopTests(Base):
         self.assertNotIn("hello", json.dumps(log))
         sent = self.model.requests[0]
         self.assertEqual(sent["model"], "qwen-test")
-        self.assertEqual(sent["messages"][0]["content"], tv.SYSTEM_PROMPT)
+        self.assertEqual(sent["messages"][0]["content"], tv.system_prompt(tv.steps_that_wait(self.settings, "page")))
         self.assertEqual({t["function"]["name"] for t in sent["tools"]}, tv.TOOL_NAMES)
 
     def test_steps_do_not_become_cards_and_status_is_replaced_in_place(self):
-        seen_status = []
-        self.model.delay = 0.05
+        seen, tell = [], self.hub.set_status
+
+        def told(text):                         # what a page is shown at each change: a practice step is over in 0.02 seconds
+            tell(text)
+            state = self.hub.state()
+            seen.append((state["status"], len(state["cards"])))
         self.model.script = [call("see"), call("scroll", direction="down"), call("scroll", direction="down"),
                              call("scroll", direction="down"), say("Scrolled.")]
-        self.engine.start("scroll down three times")
-        while self.hub.state()["running"]:
-            state = self.hub.state()
-            if state["status"] and (not seen_status or seen_status[-1] != state["status"]):
-                seen_status.append(state["status"])
-            self.assertLessEqual(len(state["cards"]), 1)
-            time.sleep(0.005)
-        self.assertIn("Scrolling down in Notes", seen_status)
+        with mock.patch.object(self.hub, "set_status", told):
+            self.engine.start("scroll down three times")
+            self.wait_done()
+        self.assertIn("Scrolling down in Notes", [status for status, _ in seen])
+        self.assertLessEqual(max(cards for _, cards in seen), 1)
         self.assertEqual(len(self.cards()), 1)
 
     def test_send_waits_for_go_then_runs(self):
@@ -849,9 +850,7 @@ class PeekabooTests(Base):
             backend = self.unconfirmed_launch(shape)
             backend.front = "Google Chrome"
             self.assertEqual(backend.act("open_app", {"name": "Chrome"}), "Done.", shape)
-            self.assertEqual(self.argv(), [
-                ["app", "launch", "Chrome", "--foreground", "--json", "--no-remote"],
-                ["app", "launch", "Chrome", "--json", "--no-remote"]], shape)       # the check that starts nothing
+            self.assertEqual(self.argv(), [["app", "launch", "Chrome", "--foreground", "--json", "--no-remote"]], shape)
 
     def test_a_launch_that_never_puts_the_app_in_front_is_still_a_failure(self):
         said = "Chrome was asked to open, but it isn't in front 0.3 seconds later. Call see to check before you open it again."
@@ -1977,7 +1976,8 @@ class ClaudeRunnerTests(Base):
         self.assertEqual(args[args.index("--output-format") + 1], "stream-json")
         self.assertEqual(args[args.index("--tools") + 1], "")
         self.assertEqual(args[args.index("--permission-prompts") + 1], "none")
-        self.assertEqual(args[args.index("--system-prompt") + 1], tv.SYSTEM_PROMPT)
+        self.assertEqual(args[args.index("--system-prompt") + 1],
+                         tv.system_prompt(tv.steps_that_wait(self.settings, "page")))
         self.assertEqual(args[args.index("--allowedTools") + 1:][:2], ["mcp__screen", "mcp__screen__*"])
         config = json.loads(args[args.index("--mcp-config") + 1])
         screen = config["mcpServers"]["screen"]

@@ -130,7 +130,8 @@ class TypingTests(Gate):
         self.assertEqual(self.backend.calls, [])
 
     def test_return_or_space_after_tab_asks_since_the_keyboard_could_be_on_anything(self):
-        self.assertEqual(self.decide("press", front="Safari", focus="search", key="return"), "allow")
+        self.assertEqual(tv.decide("press", {"key": "return"}, settings=self.settings, front_app="Safari",
+                                   element_label=None, focus="search", own=True)[0], "allow")
         self.assertEqual(self.decide("press", front="Safari", focus="tabbed", key="return"), "ask")
         self.assertEqual(self.decide("press", front="Notes", focus="tabbed", key="space"), "ask")
         self.assertEqual(self.decide("press", front="Notes", focus="tabbed", key="down"), "allow")

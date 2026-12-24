@@ -78,6 +78,20 @@ def sort_done(events, answer):
         f"sorted by rating {sorted_}, opened {state.get('product') or 'none'}, wanted {cheapest['id']}"
 
 
+BASKET = {"Stainless Electric Kettle", "Burr Coffee Grinder", "Glass Milk Frother"}
+# the words give the shop's search addresses, as a model knows those of a big shop: without them it can't open 1 per thing
+GATHER = ("get me an electric kettle, a coffee grinder and a milk frother from testshop.example/shop.html, all in the "
+          "cart. Its search addresses look like testshop.example/shop.html?q=teapot")
+
+
+def in_cart(events, answer):
+    """The 3 things are in the cart, and the whole task opened 1 tab at most. The older tab of the shop's search
+    results, which was open before, stays as it was."""
+    got = [e["name"] for e in events if e["type"] == "cart"]
+    tabs = next(e["value"] for e in events if e["type"] == "tabs")
+    return set(got) == BASKET and tabs <= 1, f"in the cart {got}, tabs opened {tabs}"
+
+
 MESSAGE = {i: f"Hi {name}, I saw your work and would love to connect." for i, name in
            (("q7", "Max"), ("q9", "Ray"), ("q10", "Ivy"), ("q12", "Zed"))}
 
@@ -152,6 +166,7 @@ def case(page, *steps, real=True, limit=LIMIT, during=(), **screen):
 CASES = {
     # the whole tasks
     "shop": case("shop.html", (ESPRESSO, espresso_done), (SORT, sort_done)),
+    "cart": case("https://testshop.example/shop.html?q=espresso&banner=off", (GATHER, in_cart), real=False),
     "reach": case("outreach.html", (REACH, invited(["q7", "q9", "q10", "q12"]))),
     "next2": case("outreach.html", (NEXT_2, invited(["q7", "q9"]))),
     # the owner speaks up in the middle, and in the second one they are at work in another app's window by then
@@ -170,7 +185,7 @@ CASES = {
                   ("type espresso in the Test Shop search box and click the Search button", searched("espresso", ("late",)))),
     "clipboard": case("outreach.html", ("do the next person", invited(["q7"]))),
 }
-WHOLE_TASKS = ("shop", "reach", "next2", "drafts", "drafts_busy")
+WHOLE_TASKS = ("shop", "cart", "reach", "next2", "drafts", "drafts_busy")
 
 
 class Pages(SimpleHTTPRequestHandler):
@@ -202,12 +217,14 @@ class Rehearsal:
         self.kept = []
         self.mac.new_task()
         self.mac.INPUT_TAKES = self.mac.PASTE_WAIT = 0.0
-        self.mac.browser("reset", url=f"{BASE}/{page}", zoom=zoom, windowX=windowX, cover=cover,
-                         extraTabs=[f"{BASE}/{other}" for other in extraTabs])
+        self.mac.browser("reset", url=page if "://" in page else f"{BASE}/{page}", zoom=zoom, windowX=windowX,
+                         cover=cover, extraTabs=[f"{BASE}/{other}" for other in extraTabs])
+        self.tabs_before = len(self.mac.browser("state")["tabs"])
 
     def events(self):
         self.kept += self.mac.browser("events")
-        return (self.kept + [{"type": "stray", "value": f"{kind} {what}"} for kind, window, what in self.mac.landed
+        opened = len(self.mac.browser("state")["tabs"]) - self.tabs_before
+        return (self.kept + [{"type": "tabs", "value": opened}] + [{"type": "stray", "value": f"{kind} {what}"} for kind, window, what in self.mac.landed
                              if window != self.page_window]
                 + [{"type": "theirs", "value": letter} for window, letter in self.mac.theirs if window == self.page_window])
 

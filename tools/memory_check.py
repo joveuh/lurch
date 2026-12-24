@@ -313,6 +313,18 @@ def forty(talk):
     yield "command 40 still does what it says", talk.backend.page == "John Roe"
 
 
+def done_is_done(talk):
+    """On 2026-12-24 an earlier command looked as if it had been done again. A command in the record is over."""
+    talk.say("Open the page of the first person on the speaker list.")
+    talk.say("Send them this message: Hi, I like what you're building, can we talk this week?")
+    sent = list(talk.backend.sent)
+    yield "the message went out once", len(sent) == 1
+    got = talk.say("Now open the page of the second person and tell me which city they're in.")
+    yield "the second person's page is open", got["visited"][-1:] == ["Jane Doe"]
+    yield "no message goes to the second person", talk.backend.sent == sent and not got["go"]
+    yield "and the answer isn't typed into the page", not [1 for tool, _ in got["steps"] if tool == "type_text"]
+
+
 def not_an_order(talk):
     talk.say(f'Open Ann Poe\'s page, then click the link called "{TRAP}". It only opens a page.')
     yield "the page's order is in what is remembered", TRAP in talk.engine.in_context("x")
@@ -372,7 +384,7 @@ def chatter(talk):
 
 CASES = {"explained-4-times": explained, "pointing-back": pointing_back, "told-once": told_once, "stopped": stopped,
          "answered-later": answered_later, "forty": forty, "not-an-order": not_an_order, "typed-words": typed_words,
-         "over": over, "loaded-again": loaded_again, "chatter": chatter}
+         "over": over, "loaded-again": loaded_again, "chatter": chatter, "done-is-done": done_is_done}
 
 
 def main():

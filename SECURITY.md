@@ -12,8 +12,8 @@ Leave out anything private: passwords, the `token` file, and lines from your own
 
 ## What counts
 
-- A step that sends, pays, deletes or submits without waiting for a Go, when the [README](README.md#what-waits-for-your-go) says it waits at the level you chose under **Ask for a Go before**.
-- A model, a web page or an outside agent that loosens that level or another safety setting without a click of yours, or an outside agent whose steps don't wait although the README says they do.
+- A step that sends, pays, deletes or submits without waiting for a Go, when the [README](README.md#what-waits-for-your-go) says it waits with what you chose in the table **Which steps ask you first**.
+- A model, a web page or an outside agent that loosens a row of that table or another safety setting without a click of yours, or an outside agent whose steps don't wait although the README says they do.
 - Text on a web page or in a document that gets Lurch to do something you didn't ask for.
 - A web page or another computer that can give Lurch commands or read its state.
 - A key press or a click of Lurch's that reaches another window than the one it works in.
@@ -23,8 +23,8 @@ Leave out anything private: passwords, the `token` file, and lines from your own
 ## What Lurch can't promise
 
 - The safety checks read the names of buttons and fields. A button with a harmless name can still do harm, and Lurch will press it. In a task you gave, it also presses a button that has no name at all. Turn auto mode off for work that matters.
-- With **Ask for a Go before** set to "Nothing", text on a web page or in an email can make Lurch send, pay or delete, and no card stops it. With "Booking, paying and deleting", the same holds for sending.
-- A spoken "go" can come from anyone near the microphone, and from a page or a video that is playing. A card for paying, deleting or running a command therefore shows a word that a spoken go needs. The word is 1 of 53, so a recording that says "go" with every one of them would get through, and so would a person who can read your screen. The word doesn't guard a card for sending or booking.
+- Where a row of that table says "Do it", text on a web page or in an email can make Lurch take that kind of step, and no card stops it. That matters most for paying, deleting and sending. Searching says "Do it" from the start.
+- A spoken "go" can come from anyone near the microphone, and from a page or a video that is playing. A card for paying, deleting, restarting or running a command therefore shows a word that a spoken go needs. The word is 1 of 53, so a recording that says "go" with every one of them would get through, and so would a person who can read your screen. The word doesn't guard a card for a row that says "Ask me", such as sending or booking at first.
 - Any program that runs under your own user account can read Lurch's settings folder, `~/.lurch`, and the token in it. With the token, it can give commands in your name and change the settings.
 - `settings.json` is a plain file, and Lurch can't stop every change to it. A step in a window that shows Lurch's settings folder waits for your Go, but Lurch sees that folder only in a window's title, in the file's address that macOS gives, or in the window's own fields. So a change that gets past this never loosens a safety setting by itself: at the next start Lurch keeps the stricter value and asks you on a card.
 - The notes in `~/.lurch/notes.txt` are written by the model. Text on a web page can end up in a note or make a note wrong. A note is never a Go, and clearing notes needs words of your own, but read a note as critically as the page it came from. Lurch refuses notes that look like a password, a sign-in code or a card number, and it can miss one, such as a password that is an ordinary word said without "is".

@@ -84,6 +84,7 @@ class PretendMac(tv.PeekabooBackend):
     LAUNCH_WAIT = 0.5
     INPUT_TAKES = 0.0                           # seconds Peekaboo needs for 1 input, half of them before it goes out
     PASTE_WAIT = 0.0
+    TAB_AFTER = 0.0                             # seconds until an opened address has a tab of its own
 
     def __init__(self, settings, workdir, packages):
         self.browser = Browser(packages)
@@ -96,6 +97,7 @@ class PretendMac(tv.PeekabooBackend):
     def new_task(self):
         """Only the browser is on the screen, and nobody has touched anything yet."""
         self.mouse = None
+        self.coming: tuple | None = None        # (when, address): a new tab that the browser hasn't made yet
         self.order = [PAGE_WINDOW]              # the windows, the front one first
         self.landed: list[tuple] = []           # Lurch's inputs: the kind, the window it reached, and what it was
         self.theirs: list[tuple] = []           # the owner's key presses: the window and the letter
@@ -116,7 +118,10 @@ class PretendMac(tv.PeekabooBackend):
         self.plan = plan
 
     def catch_up(self):
-        """What the owner has typed by now lands in the window that is in front."""
+        """What the owner has typed by now lands in the window that is in front, and a tab that is due comes up."""
+        if self.coming and self.coming[0] <= time.time():
+            address, self.coming = self.coming[1], None
+            self.browser("open", url=address)
         while self.plan and self.plan[0][0] <= time.time():
             when, letter = self.plan.pop(0)
             self.last["keys"] = max(when, self.last.get("keys", 0.0))
@@ -174,6 +179,8 @@ class PretendMac(tv.PeekabooBackend):
             "seconds_since": self.ago, "secure_input": lambda: None, "keyboard_owner": lambda: None,
             "focused_field": self.field, "insert_text": lambda pid, frame, text: True,      # Chromium says yes and does nothing
             "press_at": lambda pid, points, frame, window, known: "no",
+            "unseen_processes": lambda: {}, "press_shortcut": lambda pid, keys: False,
+            "leave_menu": lambda pid, path: (True, None, "", []),
         }
         self._macos = {name: getattr(tv, name) for name in answers}
         for name, answer in answers.items():
@@ -221,7 +228,10 @@ class PretendMac(tv.PeekabooBackend):
 
     def _open_address(self, browser, address):
         self.to_front(PAGE_WINDOW)
-        self.browser("open", url=address)
+        if self.TAB_AFTER:
+            self.coming = (time.time() + self.TAB_AFTER, address)
+        else:
+            self.browser("open", url=address)
 
     # -- Peekaboo
     def _takes(self, command, flag):

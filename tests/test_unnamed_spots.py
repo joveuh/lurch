@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
+from safety_rows import LEVELS  # noqa: E402
 from pretend_screen import PretendMac  # noqa: E402
 from test_web_tasks import NEEDS_JSDOM, NODE, WEB  # noqa: E402
 
@@ -35,7 +36,7 @@ class PageSpotTests(unittest.TestCase):
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder, True)
         self.settings = tv.Settings(Path(folder) / "settings.json")
-        self.settings.update({"notify": False, "ask_before": "paying"})
+        self.settings.update({"notify": False, **LEVELS["paying"]})
         self.mac = PretendMac(self.settings, Path(folder) / "shots", WEB)
         self.mac.PAGE_WAIT = 0.01
         self.mac.install()
@@ -51,7 +52,7 @@ class PageSpotTests(unittest.TestCase):
 
     def click(self, point, via="mic", level="paying"):
         """Look, click a place on the screen, and say what the page got."""
-        self.settings.update({"ask_before": level})
+        self.settings.update(LEVELS[level])
         self.asked.clear()
         run = self.engine.hub.run = tv.Run("copy what the page says", via, "Claude", self.settings)
         self.engine.tools.execute(run, "see", {})
@@ -74,12 +75,12 @@ class PageSpotTests(unittest.TestCase):
         return taken
 
     def test_an_empty_part_of_a_page_is_clicked_with_no_card(self):
-        for level in tv.ASK_LEVELS:
+        for level in LEVELS:
             self.assertEqual(self.click(self.EMPTY, level=level), ["click"], (level, self.told))
             self.assertEqual(self.asked, [])
 
     def test_the_same_click_in_an_outside_agents_task_waits(self):
-        for level in tv.ASK_LEVELS:
+        for level in LEVELS:
             self.assertEqual(self.click(self.EMPTY, via="mcp", level=level), [])
             self.assertEqual(self.asked, ["Click a spot 80% across and 82% down in Brave Browser? "
                                           "I can't read the name of anything there."])

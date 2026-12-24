@@ -128,6 +128,7 @@ enum SelfTest {
 
     private static func server(_ identity: Identity, _ port: Int) {
         let server = Server(identity: identity, port: port, practice: true)
+        setenv("LURCH_DOCK_CHECK", "1", 1)          // it asks macOS what can put "Python" in the Dock, as it starts
         guard check(!server.client.portIsTaken(), "port \(port) is free") else { return }
         let failure = server.launchAndWait()
         let id = server.processID
@@ -140,6 +141,7 @@ enum SelfTest {
         check(health?["backend"] as? String == "dry-run", "/voice/health answers and says practice mode",
               "it says \(health?["backend"] ?? "nothing")")
         routes(server, identity)
+        dock(id)
 
         let taken = Server(identity: identity, port: port, practice: true).launchAndWait()
         check(taken?.title == "Another program is using port \(port).", "a port in use is reported in a plain sentence",
@@ -150,6 +152,26 @@ enum SelfTest {
         while kill(id, 0) == 0, Date().timeIntervalSince(began) < 5 { Thread.sleep(forTimeInterval: 0.05) }
         check(kill(id, 0) != 0, "the server is gone within 5 seconds of being told to stop (process \(id))")
         check(!server.client.portIsTaken(), "port \(port) is free again")
+    }
+
+    /// Homebrew's and Apple's Python are apps of their own, so the server can sign up as 1 and get an icon beside
+    /// Lurch's. macOS calls an app with a Dock icon "Foreground". A process that never signed up isn't listed at all.
+    private static func dock(_ id: pid_t) {
+        let list = Process(), pipe = Pipe()
+        list.executableURL = URL(fileURLWithPath: "/usr/bin/lsappinfo")
+        list.arguments = ["info", "-app", String(id)]
+        list.standardOutput = pipe
+        do {
+            try list.run()
+        } catch {
+            check(false, "the server has no icon in the Dock", "lsappinfo did not start: \(error.localizedDescription)")
+            return
+        }
+        let said = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        list.waitUntilExit()
+        // Only what it prints counts: macOS 27 ends it with 0 for a process that isn't listed, older ones may not.
+        check(!said.contains("type=\"Foreground\""), "the server has no icon in the Dock",
+              "lsappinfo lists process \(id) as a Foreground app")
     }
 
     private static func routes(_ server: Server, _ identity: Identity) {

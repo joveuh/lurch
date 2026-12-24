@@ -15,7 +15,7 @@ Lurch is a free Mac app that does what you say: you speak or type a task, and an
 
 It can:
 
-- Open an app or a web address, close a window, click buttons and links, choose menu items, scroll, press keys and type text.
+- Open an app or a web address, close a window, click buttons and links, choose menu items, scroll, press keys and type text. A task keeps to 1 tab for each site, unless you ask for another.
 - Work in a web page: it lists the page's buttons, links and fields and presses them, in Chrome, Brave, Edge and Arc and in apps built on the same engine, such as Claude, Slack and VS Code. Those apps list nothing inside a page until a program asks, so Lurch asks the app in front before each look. They also let no program press what is on that list, so Lurch moves your mouse pointer there and clicks. Leave the mouse alone while it does.
 - Work beside you. It keeps to its own window, wherever you click, and waits for a pause in your typing before it brings that window to the front. Then it puts yours back.
 - Do a task with several steps, such as "open Notes, make a new note and type milk, eggs and bread".
@@ -159,7 +159,7 @@ python3 lurch.py bench --all
 - Talk that isn't meant for Lurch, such as a phone call, does nothing. The model decides that from your words, so it can get it wrong.
 - With more than 1 screen, you can say "on my other screen" or "move this window to my other screen".
 - To stop a task, say "stop" or click the round black button. The X only hides the bubble and turns the microphone off, and the task goes on.
-- When a step waits for you, click **Go** or **No** in the bubble. You never have to click: say "go", "send it" or "no", or turn a step down with a reason: "wait, change the name first". When the step pays or deletes, the card shows a word, and you say go with that word, as in "go maple".
+- When a step waits for you, click **Go** or **No** in the bubble. You never have to click: say "go", "send it" or "no", or turn a step down with a reason: "wait, change the name first". When the step pays, deletes or restarts the Mac, the card shows a word, and you say go with that word, as in "go maple".
 - Each command builds on the ones before it: what you said, what Lurch did and what it answered. So you can say "open the second one", "no, the other one" or "do the same for the next person", tell it something once, or stop a task and say "go on" later.
 - What the screen shows now wins over what Lurch remembers doing. If a page shows that a request wasn't sent, Lurch sends it again, and that still waits for your Go. What you told Lurch yourself still holds.
 - To start over, say "forget that" or "new task". You can go straight on, as in "new task: open my calendar". The memory also ends when you close the bubble with its X, when you quit Lurch, or after 2 hours without a command.
@@ -218,7 +218,7 @@ Lurch has no account, no usage tracking and no update check. Its server answers 
 
 | File | What it holds |
 |---|---|
-| `runs.jsonl` | 1 line for each task, with up to 200 characters of what you said and up to 400 of Lurch's answer |
+| `runs.jsonl` | 1 line for each task, with up to 200 characters of what you said, up to 200 of each sentence you added while it ran, and up to 400 of Lurch's answer |
 | `runs/` | For each of the newest 20 tasks, a file `steps.jsonl`: each step with its details, what the model was told after it (up to about 2,000 characters, which includes the names and the text that were on the screen), how long it took, and Lurch's answer. It is there so that a task that went wrong can be explained |
 | `actions.log` | 1 line for each step, with the app and the button's name. For typed text and for a note, only its length. For a step on a window, that window's number and not its title |
 | `notes.txt` | The notes Lurch keeps, 1 dated line each, until you have them cleared or edit the file. It holds 600,000 characters at most. Lurch refuses a note that looks like a password, a sign-in code or a card number |
@@ -241,32 +241,46 @@ A mouse click lands on whatever lies on top. So right before one, Lurch asks mac
 
 ### What waits for your Go
 
-- Buttons and menu items with a word such as send, submit, book, pay, buy, delete, remove, post, invite, confirm, sign or quit in the name, and a button called Connect on a web page. When you say Go to an invitation, that covers the "Send without a note" that comes right after it. A click on a word or a picture inside such a button waits too.
-- In a task from an outside agent, a script or another web page: a button with no name Lurch can read, or a spot in the picture where nothing has a name. In a task you gave, that is no reason to wait. Lurch asks macOS once more what is at that very point, and waits only when the answer has one of the words above.
-- Return in Messages, Mail, Slack and other chat apps, in a web form, and in a code editor.
-- The Delete key in Mail, Photos, Finder and similar apps, and keys such as Command + Q.
-- Every step in System Settings, Terminal, Script Editor, Automator, Shortcuts and Disk Utility. The 1 exception is closing, minimizing or hiding System Settings, because that changes no setting.
+The table **Which steps ask you first**, in the settings under Safety, has 1 row for each kind of step. You pick 1 of 3 choices in each row:
+
+- **Do it**: Lurch takes the step with no card.
+- **Ask me**: a card waits for a click or a spoken go.
+- **Ask me, with the word**: the card shows a short word, and a spoken go counts only with it. A click always works.
+
+| Kind of step | What counts as one | At first |
+|---|---|---|
+| Search a site or an app | Return in a search field, and a Search button | Do it |
+| Send a message or an email | Send, Resend, a button called Reply on a web page, and Return in Messages, Mail, Slack and other chat apps | Ask me |
+| Post or publish | Post and Publish | Ask me |
+| Submit a form or apply | Submit, Apply, and Return in a web form | Ask me |
+| Invite or connect with someone | Invite, and a button called Connect on a web page | Ask me |
+| Sign in, sign or confirm | Sign, Confirm, and Return on a page with a password field | Ask me |
+| Book or reserve | Book, Booking, Reserve and Reservation | Ask me |
+| Pay, buy, order or subscribe | Also Payment, Purchase, Checkout, Transfer, Donate, and Return on a page with a card field or a button for paying | Ask me, with the word |
+| Delete, remove or unsubscribe | Also Trash, Erase, the Delete key in Mail, Photos, Finder and similar apps, and Return on a page with a button that deletes | Ask me, with the word |
+| Quit an app | Quit, and Command + Q | Ask me |
+| Restart, shut down or log out | Also Log out on a website, and the keys that lock the screen or log you out | Ask me, with the word |
+| Words you added | Buttons and menu items with a word that you added to `stop_words`. This row shows once there is one | Ask me |
+
+- The words count in the names of buttons, links and menu items, and a click on a word or a picture inside such a button counts too. When a step is of 2 kinds, such as a button called "Submit order", the stricter row decides.
+- A Go to an invitation also covers the "Send without a note" that comes right after it.
+- With "Do it" for paying or deleting, words on a web page or in an email can make Lurch pay or delete with no card for you to stop it. The row says so. The same holds for sending.
+- Lurch tells a search from a form by the field: its kind, its name and the hint in it. When that is unclear, Return counts as submitting a form. A search sends what was typed to that site. Opening a web address never asked, and an address can carry words too, so a search with no card adds no new way for text to leave your Mac.
+- "Do it" counts for what you say, what you type into Lurch and what you type after `lurch.py run` in a terminal. In a task from an outside agent, a script or another web page, such a row asks, and paying, deleting and restarting ask with the word. With Auto mode off, every step asks.
+- `~/.lurch/actions.log` marks a step that went ahead because its row says "Do it" with "done on your command".
+- Another web page can only make a row stricter, and Lurch never presses anything in its own window, so a model can't change one there. [What happens when settings.json changes outside Lurch](#when-settingsjson-changes-outside-lurch) covers the other way in.
+
+These always ask, whatever the table says:
+
+- Every step in System Settings, Terminal, Script Editor, Automator, Shortcuts and Disk Utility, because they can change anything on the Mac. The 1 exception is closing, minimizing or hiding System Settings, because that changes no setting.
 - Typing in a window with a password field, unless the cursor is clearly in another field.
+- Return in a code editor, code typed into a browser's address bar, typing in a browser's developer tools on a page from your own Mac, and the keys that open Spotlight or another launcher. Each can run a command or open anything.
 - Any step that could change Lurch's own settings from another app: typing the path of the `~/.lurch` folder, and every step but leaving in a window that shows a file from that folder or the folder itself. The folder with Lurch's own program counts too.
-- Opening Spotlight or another launcher with its keys, and typing in a browser's developer tools on a page from your own Mac.
+- Keys when Lurch can't tell which app is in front, what is in the window or what the keyboard is on.
+- In a task from an outside agent, a script or another web page: a button with no name Lurch can read, or a spot in the picture where nothing has a name. In a task you gave, that is no reason to wait. Lurch asks macOS once more what is at that very point, and then goes by the table.
 - Going past 40 actions or 5 minutes on 1 task. In a task you gave yourself, this waits only when the last 10 steps brought nothing new, or at 400 actions or 60 minutes.
 
-**Ask for a Go before**, in the settings under Safety, says how much of that list waits in a task you gave yourself:
-
-| Choice | What your own command covers |
-|---|---|
-| Sending, booking, paying and deleting | Nothing. Everything on the list above waits. This is the default. |
-| Booking, paying and deleting | Sending and submitting: a button or menu item with send, resend, submit, post, publish, apply or invite in its name, the Connect button, Return in chat apps, and Return in a web form. |
-| Nothing | Every step, paying and deleting included. |
-
-- With "Booking, paying and deleting", a button such as "Send payment" still waits. So does Return in a web page that has a password or card field, or a button or link with a word such as pay, order, checkout or delete in its name, and so does every step where Lurch can't tell what it would do.
-- With "Nothing", text on a web page or in an email can make Lurch send, pay or delete with no card for you to stop it. The only steps that still wait are those in the apps that always ask, those where Lurch can't tell which app is in front, code typed into a browser's address bar or developer tools, Return in a code editor, the keys that open a launcher, and those that could change Lurch's own settings. In a window with a password field, Lurch then types even when it can't tell which field has the cursor.
-- The choice counts for what you say, what you type into Lurch and what you type after `lurch.py run` in a terminal. A task from an outside agent, a script or another web page waits as in the default, and with Auto mode off every step waits.
-- The question about a long task comes with every choice.
-- `~/.lurch/actions.log` marks each step that went ahead this way with "done on your command".
-- Another web page can only make this setting stricter, and Lurch never presses anything in its own window, so a model can't change it there. [What happens when settings.json changes outside Lurch](#when-settingsjson-changes-outside-lurch) covers the other way in.
-
-You can answer every card out loud, in the bubble and in the window. A plain "go" is enough for sending, submitting and booking. When a step pays, buys or deletes, the card shows a short word picked at random, and a spoken go counts only with it, as in "go maple". The same goes for Return in a web form, a terminal or a code editor, opening a launcher, a step Lurch can't judge, and any step that could change Lurch's own settings. So a web page or a video that is playing can't say yes for you, and "no" that was heard as "go" does nothing. Lurch never says the word aloud and never gives it to a model. "No" works without it, and so does a click on **Go**. To answer these cards with a plain "go" too, turn off **A word with Go for paying and deleting** in the settings, under Safety. With **Spoken yes and no** off, every card takes a click. If nobody answers for 10 minutes, the task ends. After you say Go, Lurch checks that it is still in the same app and window before it does the step.
+You can answer every card out loud, in the bubble and in the window. A plain "go" is enough where the table says "Ask me". Where it says "Ask me, with the word", the card shows a short word picked at random, and a spoken go counts only with it, as in "go maple". The same goes, whatever the table says, for Return in a terminal or a code editor, opening a launcher, a step Lurch can't judge, and any step that could change Lurch's own settings. So a web page or a video that is playing can't say yes for you, and "no" that was heard as "go" does nothing. Lurch never says the word aloud and never gives it to a model. "No" works without it, and so does a click on **Go**. With **Spoken yes and no** off, every card takes a click, and the table shows 1 way to ask in place of 2. If nobody answers for 10 minutes, the task ends. After you say Go, Lurch checks that it is still in the same app and window before it does the step.
 
 ### When settings.json changes outside Lurch
 
@@ -298,7 +312,7 @@ To take the page off the list, make it `[]` again.
 
 ### What the checks can't catch
 
-They read names. A button called "Continue" that places an order looks harmless, and Lurch will press it. A web page can also hold text written to trick an AI model. The model is told to follow no instruction it finds on the screen, and that is no guarantee. Turn auto mode off for anything that matters, keep **Ask for a Go before** at its default there, and don't leave Lurch working alone on accounts you care about.
+They read names. A button called "Continue" that places an order looks harmless, and Lurch will press it. A web page can also hold text written to trick an AI model. The model is told to follow no instruction it finds on the screen, and that is no guarantee. Turn auto mode off for anything that matters, don't loosen the rows for paying and deleting in the table there, and don't leave Lurch working alone on accounts you care about.
 
 You can change the words and the apps in these lists. [docs/settings.md](docs/settings.md#safety) says how. To report a security problem, read [SECURITY.md](SECURITY.md).
 

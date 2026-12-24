@@ -19,6 +19,7 @@ const SEARCH_HISTORY = ['espresso recipes near me', 'mail.example', 'maps.exampl
 
 let view = { zoom: 1, windowX: 0, cover: null }
 let tabs = [], active = 0, clipboard = '', copies = 0, events = [], seq = 0
+let stored = new Map()                                       // what the pages keep, which all tabs share
 const problems = []
 
 const tab = () => tabs[active]
@@ -54,6 +55,10 @@ function prepare(window) {
     y = next
     window.dispatchEvent(new window.Event('scroll'))
   }
+  Object.defineProperty(window, 'localStorage', { value: {
+    getItem: (key) => stored.get(key) ?? null,
+    setItem: (key, value) => { stored.set(key, String(value)) },
+  } })
   window.fetch = (url, opts) => {
     if (String(url).endsWith('/event')) events.push({ seq: ++seq, at: Date.now(), ...JSON.parse(opts.body) })
     return Promise.resolve({ ok: true })
@@ -368,6 +373,7 @@ function address(value) {
   const t = tab()
   t.address = null
   if (/^(https?:\/\/)?(127\.0\.0\.1|localhost)/.test(value)) go(value.startsWith('http') ? value : 'http://' + value)
+  else if (/^\S+\.html(\?\S*)?$/.test(value)) go(value.includes('://') ? value : 'https://' + value)
   else go('http://127.0.0.1/search')
 }
 
@@ -478,7 +484,7 @@ const commands = {
   open: ({ url }) => { newTab(url) },
   reset: ({ url, zoom = 1, windowX = 0, cover = null, extraTabs = [] }) => {
     view = { zoom, windowX, cover }
-    tabs = []; active = 0; events = []; copy('')
+    tabs = []; active = 0; events = []; stored = new Map(); copy('')
     for (const other of extraTabs) newTab(other)
     newTab(url)
   },

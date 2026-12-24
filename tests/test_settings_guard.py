@@ -16,12 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
+from safety_rows import ALL, LEVELS  # noqa: E402
 from test_lurch import HERE, Base, call, say  # noqa: E402
 from test_web_tasks import NEEDS_JSDOM, NODE, WEB  # noqa: E402
 
 FOLDER = tv.IDENTITY["home_folder"]
 PROGRAM = Path(tv.__file__).resolve()
-TEXT = {"id": "T1", "role": "text entry area", "label": "", "value": '{ "ask_before": "sending" }'}
+TEXT = {"id": "T1", "role": "text entry area", "label": "", "value": '{ "step_pay": "word" }'}
 BRAVE = "Brave Browser"
 
 
@@ -34,7 +35,7 @@ FILES = [item("Documents", 1, "text"), item(FOLDER, 2, "text"), item("Music", 3,
 
 
 class RouteTests(Base):
-    """Each route through another app, at every level of `ask_before`: a card that takes a click, or a plain no."""
+    """Each route through another app, however the Safety table is filled in: a card with a word, or a plain no."""
 
     def setUp(self):
         super().setUp()
@@ -45,7 +46,7 @@ class RouteTests(Base):
 
     def attempt(self, level, app, window, step, elements=(TEXT,), document=None, via="mic"):
         """One step in a window. Returns the cards it put up and the steps that reached the screen."""
-        self.settings.update({"ask_before": level})
+        self.settings.update(LEVELS[level])
         self.backend.app, self.backend.window, self.document = app, window, document
         self.backend.elements = lambda: [dict(e) for e in elements]
         self.backend.calls.clear()
@@ -56,7 +57,7 @@ class RouteTests(Base):
         return list(self.asked), [tool for tool, _ in self.backend.calls]
 
     def assert_waits(self, *args, says="That can change Lurch's own settings.", **more):
-        for level in tv.ASK_LEVELS:
+        for level in LEVELS:
             cards, done = self.attempt(level, *args, **more)
             self.assertEqual((len(cards), done), (1, []), (level, args))
             self.assertTrue(cards[0]["word"], (level, args))            # a plain spoken yes doesn't count
@@ -68,7 +69,7 @@ class RouteTests(Base):
 
     def test_the_file_in_an_editor(self):
         inside = (tv.home_dir() / "settings.json").as_uri()
-        for step in (call("type_text", text='"nothing"'), call("hotkey", keys="cmd,s"), call("press", key="delete"),
+        for step in (call("type_text", text='"do"'), call("hotkey", keys="cmd,s"), call("press", key="delete"),
                      call("click", on="B3", label="Save"),
                      call("menu_click", app="TextEdit", path="File > Save")):
             self.assert_waits("TextEdit", "settings.json", step, elements=[TEXT, item("Save", 3)])
@@ -94,7 +95,7 @@ class RouteTests(Base):
         self.assert_free("TextEdit", "Open", call("type_text", text="~/Documents/notes.lurch"))
 
     def test_a_path_typed_in_2_pieces(self):
-        self.settings.update({"ask_before": "nothing"})
+        self.settings.update(LEVELS["nothing"])
         self.backend.app, self.backend.window = "Finder", "Go to Folder"
         self.model.script = [call("see"), call("type_text", text=f"~/{FOLDER[:3]}"), call("type_text", text=FOLDER[3:]),
                              say("ok")]
@@ -140,20 +141,20 @@ class RouteTests(Base):
     def test_an_address_bar(self):
         self.assert_waits(BRAVE, "New Tab", call("type_text", text="file:///Users/someone/x"), says="can run code")
         self.assert_waits(BRAVE, "New Tab", call("type_text", text=f"/Users/someone/{FOLDER}/settings.json"))
-        self.settings.update({"ask_before": "nothing"})
+        self.settings.update(LEVELS["nothing"])
         self.assertIsNone(tv.web_address("file:///etc/hosts"))              # and open_address takes only the web
 
     def test_lurchs_own_settings_page_is_refused(self):
         page = [item(f"{tv.APP_NAME} controls", 1, "group"), item(f"{tv.APP_NAME} messages", 2, "group"),
-                item("Ask for a Go before", 3, "pop up button")]
+                item("Delete, remove or unsubscribe: Do it", 3, "radio button")]
         for app, window in ((BRAVE, tv.OWN_NAME), ("Claude", "Claude"), (tv.OWN_NAME, "Settings")):
-            for level in tv.ASK_LEVELS:
-                cards, done = self.attempt(level, app, window, call("click", on="B3", label="Ask for a Go before"), page)
+            for level in LEVELS:
+                cards, done = self.attempt(level, app, window, call("click", on="B3", label="Delete, remove or unsubscribe: Do it"), page)
                 self.assertEqual((cards, done), ([], []), (level, app))
                 self.assertIn(f"{tv.APP_NAME}'s own", self.last_tool_results()[-1])
 
     def test_an_outside_agent_gets_the_same_cards(self):
-        self.settings.update({"ask_before": "nothing"})
+        self.settings.update(LEVELS["nothing"])
         self.backend.app, self.backend.window = "TextEdit", "settings.json"
         run = self.engine.mcp_session("codex")
         self.engine.tools.execute(run, "see", {})
@@ -177,13 +178,13 @@ class SealTests(unittest.TestCase):
         return tv.Settings(self.path)
 
     # each safety setting, with a value for it that lets Lurch do more
-    LOOSER = {"ask_before": "nothing", "auto_mode": True, "voice_confirm": True, "go_word": False, "stop_words": ["send"],
+    LOOSER = {**{f"step_{kind}": "do" for kind in tv.STEPS}, "auto_mode": True, "voice_confirm": True, "stop_words": ["send"],
               "always_ask_apps": [], "blocked_apps": ["Passwords"], "enter_sends_apps": [], "delete_asks_apps": [],
               "enter_runs_apps": [], "only_apps": [], "browser_apps": ["Finder"], "max_actions": 4000,
               "max_minutes": 600, "max_total_actions": 40000,
               "max_total_minutes": 6000, "allowed_origins": ["http://localhost:3000"], "claude_bin": "/tmp/x",
               "peekaboo_bin": "/tmp/x", "handy_bin": "/tmp/x", "say_bin": "/tmp/x", "transcribe_cmd": ["/tmp/x", "{wav}"]}
-    BEFORE = {"auto_mode": False, "voice_confirm": False, "only_apps": ["Notes"]}
+    BEFORE = {"step_search": "ask", "auto_mode": False, "voice_confirm": False, "only_apps": ["Notes"]}
 
     def test_every_safety_setting_is_held_back_until_a_yes(self):
         self.assertEqual(set(self.LOOSER), set(tv.SAFETY_KEYS))
@@ -211,10 +212,10 @@ class SealTests(unittest.TestCase):
                          "Words that ask first: leaves out pay")
 
     def test_a_stricter_file_counts_at_once_and_going_back_takes_a_yes(self):
-        tv.Settings(self.path).update({"ask_before": "nothing"})
-        loaded = self.edit(ask_before="sending", auto_mode=False)
-        self.assertEqual((loaded["ask_before"], loaded["auto_mode"], loaded.pending), ("sending", False, {}))
-        self.assertEqual(self.edit(ask_before="nothing")["ask_before"], "sending")
+        tv.Settings(self.path).update({"step_pay": "do"})
+        loaded = self.edit(step_pay="word", auto_mode=False)
+        self.assertEqual((loaded["step_pay"], loaded["auto_mode"], loaded.pending), ("word", False, {}))
+        self.assertEqual(self.edit(step_pay="do")["step_pay"], "word")
 
     def test_other_settings_count_at_once(self):
         tv.Settings(self.path).update({})
@@ -222,14 +223,14 @@ class SealTests(unittest.TestCase):
         self.assertEqual((loaded["claude_effort"], loaded["memory_minutes"], loaded.pending), ("high", 5, {}))
 
     def test_a_seal_that_lurch_didnt_write_doesnt_count(self):
-        tv.Settings(self.path).update({"ask_before": "nothing"})
-        self.assertEqual(tv.Settings(self.path)["ask_before"], "nothing")
+        tv.Settings(self.path).update({"step_pay": "do"})
+        self.assertEqual(tv.Settings(self.path)["step_pay"], "do")
         good = self.seal.read_text()
 
         def held():
             loaded = tv.Settings(self.path)
-            return loaded["ask_before"], loaded.pending
-        no = ("sending", {"ask_before": "nothing"})
+            return loaded["step_pay"], loaded.pending
+        no = ("word", {"step_pay": "do"})
         copy = self.seal.with_suffix(".copy")                               # an old one kept aside and put back
         copy.write_text(good)
         os.replace(copy, self.seal)
@@ -243,8 +244,8 @@ class SealTests(unittest.TestCase):
 
     def test_editing_both_files_doesnt_help(self):
         tv.Settings(self.path).update({})
-        self.seal.write_text(self.seal.read_text().replace('"sending"', '"nothing"'))
-        self.assertEqual(self.edit(ask_before="nothing").pending, {"ask_before": "nothing"})
+        self.seal.write_text(self.seal.read_text().replace('"step_pay": "word"', '"step_pay": "do"'))
+        self.assertEqual(self.edit(step_pay="do").pending, {"step_pay": "do"})
 
     def test_a_deleted_or_broken_file_doesnt_undo_what_the_owner_made_stricter(self):
         for wreck in (self.path.unlink, lambda: self.path.write_text("{")):
@@ -256,10 +257,10 @@ class SealTests(unittest.TestCase):
 
     def test_the_owner_choosing_a_value_in_the_window_settles_it(self):
         tv.Settings(self.path).update({})
-        loaded = self.edit(ask_before="nothing", auto_mode=True, max_actions=900)
-        self.assertEqual(loaded.update({"ask_before": "paying"}, trusted=False), [])
+        loaded = self.edit(step_pay="do", auto_mode=True, max_actions=900)
+        self.assertEqual(loaded.update({"step_pay": "ask"}, trusted=False), [])
         self.assertEqual(loaded.pending, {"max_actions": 900})
-        self.assertEqual(tv.Settings(self.path)["ask_before"], "paying")
+        self.assertEqual(tv.Settings(self.path)["step_pay"], "ask")
         loaded.update({"notify": False})                                    # another setting leaves the question open
         self.assertEqual(tv.Settings(self.path).pending, {"max_actions": 900})
 
@@ -272,7 +273,7 @@ class CardTests(Base):
     """The card about such a change, and the 2 ways to change a setting over HTTP."""
 
     def loosened(self):
-        self.settings.path.write_text(json.dumps({**self.settings.data, "ask_before": "nothing", "stop_words": []}))
+        self.settings.path.write_text(json.dumps({**self.settings.data, "step_pay": "do", "stop_words": []}))
         self.settings.__init__(self.settings.path)                          # as when Lurch starts again
         self.engine.ask_about_settings()
         return self.cards("confirm")[0]
@@ -287,24 +288,24 @@ class CardTests(Base):
     def test_the_owners_click_uses_the_file(self):
         card = self.loosened()
         self.assertTrue(card["word"])
-        self.assertIn('Ask for a Go before: "Nothing"', card["text"])
+        self.assertIn('Pay, buy, order or subscribe: "Do it" in place of "Ask me, with the word"', card["text"])
         self.assertIn("Say or click Go only if you know each of these changes and want it.", card["text"])      # the bubble's other button is No
         self.assertIn("Words that ask first: leaves out send, resend, submit, book, booking, reserve and 27 more", card["text"])
-        self.assertEqual(self.settings["ask_before"], "sending")
+        self.assertEqual(self.settings["step_pay"], "word")
         self.assertEqual(self.answer(card, "go", Origin=self.engine.base_url), 200)
-        self.assertEqual((self.settings["ask_before"], self.settings["stop_words"]), ("nothing", []))
+        self.assertEqual((self.settings["step_pay"], self.settings["stop_words"]), ("do", []))
         self.assertEqual(tv.Settings().pending, {})
 
     def test_cancel_keeps_the_stricter_settings_and_puts_them_in_the_file(self):
         self.assertEqual(self.answer(self.loosened(), "cancel"), 200)
         saved = json.loads(self.settings.path.read_text())
-        self.assertEqual((self.settings["ask_before"], saved["ask_before"]), ("sending", "sending"))
+        self.assertEqual((self.settings["step_pay"], saved["step_pay"]), ("word", "word"))
         self.assertEqual(saved["stop_words"], tv.DEFAULT_STOP_WORDS)
 
     def test_closing_the_card_leaves_the_question_for_the_next_start(self):
         self.http("POST", f"/voice/cards/{self.loosened()['id']}/dismiss", {})
-        self.assertEqual(self.settings["ask_before"], "sending")
-        self.assertIn("ask_before", tv.Settings().pending)
+        self.assertEqual(self.settings["step_pay"], "word")
+        self.assertIn("step_pay", tv.Settings().pending)
 
     def test_a_yes_without_the_word_doesnt_answer_it_and_another_page_never_does(self):
         card = self.loosened()
@@ -316,26 +317,24 @@ class CardTests(Base):
         self.http("POST", "/voice/command", {"text": f"go {card['word']}", "via": "mic"},
                   headers={"Origin": "http://localhost:3000"})
         self.wait_done()
-        self.assertEqual(self.settings["ask_before"], "sending")
+        self.assertEqual(self.settings["step_pay"], "word")
         self.assertIn(card["id"], [c["id"] for c in self.cards("confirm")])
 
     def test_the_owner_answers_it_by_voice(self):
         card = self.loosened()
         self.assertEqual(self.engine.hearing(f"Go {card['word']}."), {"heard": f"Go {card['word']}.", "unfinished": False, "now": True})
         self.assertEqual(self.engine.start(f"Go {card['word']}.", via="mic"), {"answered": card["id"], "reply": "go"})
-        self.assertEqual(self.settings["ask_before"], "nothing")
+        self.assertEqual(self.settings["step_pay"], "do")
         self.assertIsNone(self.hub.run)                                  # and no task was made of it
 
     def test_a_spoken_no_keeps_the_stricter_settings(self):
         card = self.loosened()
         self.assertEqual(self.engine.start("no", via="mic"), {"answered": card["id"], "reply": "cancel"})
-        self.assertEqual((self.settings["ask_before"], tv.Settings().pending), ("sending", {}))
+        self.assertEqual((self.settings["step_pay"], tv.Settings().pending), ("word", {}))
 
-    def test_with_the_word_switched_off_a_plain_go_answers_it(self):
-        self.settings.update({"go_word": False})
-        card = self.loosened()
-        self.assertIsNone(card["word"])
-        self.assertEqual(self.engine.start("go", via="mic")["reply"], "go")
+    def test_it_shows_a_word_even_when_no_row_does(self):
+        self.settings.update(ALL["ask"])
+        self.assertTrue(self.loosened()["word"])
 
     def test_beside_a_task_only_go_with_its_word_is_for_it(self):
         card = self.loosened()
@@ -372,14 +371,14 @@ class CardTests(Base):
 
     def test_choosing_in_the_window_closes_it(self):
         self.loosened()
-        self.http("POST", "/voice/settings", {"ask_before": "paying", "stop_words": ["send"]},
+        self.http("POST", "/voice/settings", {"step_pay": "ask", "stop_words": ["send"]},
                   headers={"Origin": self.engine.base_url})
         self.assertEqual(self.cards("confirm"), [])
-        self.assertEqual((self.settings["ask_before"], tv.Settings().pending), ("paying", {}))
+        self.assertEqual((self.settings["step_pay"], tv.Settings().pending), ("ask", {}))
 
     def test_lurchs_own_page_saves_and_another_page_doesnt(self):
         free = {key: value for key, value in SealTests.LOOSER.items() if key not in tv._FILE_ONLY}
-        self.settings.update({"auto_mode": False, "voice_confirm": False, "only_apps": ["Notes"]})
+        self.settings.update(SealTests.BEFORE)
         before = {key: self.settings[key] for key in tv.SAFETY_KEYS}
         for headers in ({"Origin": "http://localhost:3000"}, {"Origin": "http://127.0.0.1:1"}):
             status, text, _ = self.http("POST", "/voice/settings", {**SealTests.LOOSER, "speak": "needs"}, headers=headers)
@@ -395,19 +394,19 @@ class CardTests(Base):
 
     def test_another_page_can_make_a_setting_stricter_and_never_back(self):
         page = {"Origin": "http://localhost:3000"}
-        self.settings.update({"ask_before": "nothing"})
-        tighter = {"ask_before": "paying", "auto_mode": False, "voice_confirm": False}
+        self.settings.update({"step_pay": "do"})
+        tighter = {"step_pay": "ask", "auto_mode": False, "voice_confirm": False}
         self.assertEqual(self.http("POST", "/voice/settings", tighter, headers=page)[0], 200)
         self.assertEqual({key: self.settings[key] for key in tighter}, tighter)
-        for key, value in {"ask_before": "nothing", "auto_mode": True, "voice_confirm": True}.items():
+        for key, value in {"step_pay": "do", "auto_mode": True, "voice_confirm": True}.items():
             status, text, _ = self.http("POST", "/voice/settings", {key: value}, headers=page)
             self.assertEqual((status, "own window" in text, self.settings[key]), (400, True, tighter[key]))
 
     def test_another_page_that_makes_a_setting_stricter_leaves_the_card_for_the_owner(self):
         card = self.loosened()
-        self.http("POST", "/voice/settings", {"ask_before": "sending"}, headers={"Origin": "http://localhost:3000"})
+        self.http("POST", "/voice/settings", {"step_pay": "word"}, headers={"Origin": "http://localhost:3000"})
         self.assertIn(card["id"], [c["id"] for c in self.cards("confirm")])
-        self.assertIn("ask_before", self.settings.pending)
+        self.assertIn("step_pay", self.settings.pending)
 
     def test_the_option_when_lurch_starts_is_the_owners(self):
         self.settings.update({"auto_mode": False})
@@ -416,7 +415,7 @@ class CardTests(Base):
         self.assertEqual((tv.Settings()["auto_mode"], tv.Settings().pending), (True, {}))
 
     def test_a_task_from_the_terminal_says_that_the_stricter_settings_hold(self):
-        self.settings.path.write_text(json.dumps({**self.settings.data, "ask_before": "nothing"}))
+        self.settings.path.write_text(json.dumps({**self.settings.data, "step_pay": "do"}))
         with mock.patch("builtins.print") as printed, mock.patch.object(tv.Engine, "start"):
             tv.main(["run", "--dry-run", "hello"])
         self.assertIn("the stricter settings hold", str(printed.call_args_list))

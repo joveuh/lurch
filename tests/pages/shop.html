@@ -37,6 +37,18 @@ const PRODUCTS = NAMES.map((name, i) => ({
 // a product that sits in an ad inside a frame of its own
 const SPONSORED = { id: 'ad', name: 'Cascade Pump Espresso Maker', stars: 4.6, price: 279, ratings: 88, free: false, date: 'Wed, Dec 30' }
 window.PRODUCTS = PRODUCTS
+// what the shop sells besides espresso machines
+const OTHERS = [['kettle', 'Stainless Electric Kettle', 24.99], ['pour', 'Ceramic Pour-over Set', 34.99],
+  ['grinder', 'Burr Coffee Grinder', 44.99], ['frother', 'Glass Milk Frother', 19.99]].map(([id, name, price]) =>
+  ({ id, name, price, stars: 4.4, ratings: 310, free: true, date: 'Wed, Dec 30' }))
+
+// the cart is the same in every tab
+const cart = () => JSON.parse(localStorage.getItem('cart') || '[]')
+function add(p) {
+  localStorage.setItem('cart', JSON.stringify([...cart(), p.name]))
+  report({ type: 'cart', id: p.id, name: p.name })
+  draw()
+}
 report({ type: 'catalog', id: 'catalog', products: [...PRODUCTS, SPONSORED] })
 
 const money = (n) => '$' + n.toFixed(2)
@@ -48,6 +60,8 @@ const root = el('div', { box: [0, 0, 1496, 824] })
 document.body.append(root)
 
 function results() {
+  const other = /kettle|pour|grinder|frother/i.exec(state.query)
+  if (other) return OTHERS.filter((p) => p.id === other[0].toLowerCase())
   let list = PRODUCTS.filter((p) => /espresso|coffee|machine|maker|latte/i.test(state.query))
   if (state.stars) list = list.filter((p) => p.stars >= state.stars)
   if (state.max) list = list.filter((p) => p.price < state.max)
@@ -83,9 +97,10 @@ function suggest(event) {
 
 const q = el('input', { id: 'q', 'data-id': 'searchbox', type: 'search', 'aria-label': 'Search Test Shop', autocomplete: 'off',
   box: [260, 14, 600, 36], oninput: suggest })
+const count = el('span', { box: [1320, 22, 150, 24] })
 const form = el('form', { box: [0, 0, 1496, 70], onsubmit: (e) => { e.preventDefault(); search(q.value.trim()) } },
   el('h1', { box: [20, 18, 200, 30], text: 'Test Shop' }), q,
-  el('button', { type: 'submit', 'data-id': 'searchbutton', box: [868, 14, 90, 36], text: 'Search' }))
+  el('button', { type: 'submit', 'data-id': 'searchbutton', box: [868, 14, 90, 36], text: 'Search' }), count)
 root.append(form)
 const body = el('div', { box: [0, 70, 1496, 754] })
 const over = el('div', { box: [0, 0, 1496, 824] })
@@ -106,15 +121,16 @@ function card(p, y) {
     el('span', { box: [0, 64, 120, 24], text: money(p.price) }),
     el('span', { box: [0, 92, 360, 20], text: (p.free ? 'FREE delivery ' : '$9.99 delivery ') + p.date }),
     el('div', { class: 'art', box: [470, 10, 200, 120] }),          // where a shop shows the product's picture
-    el('button', { 'data-id': 'add-' + p.id, box: [700, 50, 140, 34], text: 'Add to cart' }))
+    el('button', { 'data-id': 'add-' + p.id, box: [700, 50, 140, 34], text: 'Add to cart', onclick: () => add(p) }))
 }
 
 function home() {
   document.body.style.height = '824px'
   body.append(el('h2', { box: [260, 16, 400, 24], text: "Today's deals" }))
-  ;['Stainless Electric Kettle', 'Ceramic Pour-over Set', 'Burr Coffee Grinder'].forEach((name, i) => {
-    body.append(el('a', { href: '#deal' + i, 'data-id': 'deal' + i, box: [260, 60 + i * 60, 320, 24], text: name,
-      onclick: (e) => e.preventDefault() }), el('span', { box: [620, 60 + i * 60, 100, 24], text: money(24.99 + i * 10) }))
+  OTHERS.slice(0, 3).forEach((p, i) => {
+    body.append(el('a', { href: '#deal' + i, 'data-id': 'deal' + i, box: [260, 60 + i * 60, 320, 24], text: p.name,
+      onclick: (e) => { e.preventDefault(); change({ product: p.id }, 'open') } }),
+    el('span', { box: [620, 60 + i * 60, 100, 24], text: money(p.price) }))
   })
 }
 
@@ -160,7 +176,7 @@ function listing() {
 }
 
 function product() {
-  const p = [...PRODUCTS, SPONSORED].find((x) => x.id === state.product)
+  const p = [...PRODUCTS, ...OTHERS, SPONSORED].find((x) => x.id === state.product)
   document.body.style.height = '824px'
   body.append(
     el('a', { href: '#back', 'data-id': 'back-to-results', box: [20, 12, 160, 24], text: 'Back to results',
@@ -170,7 +186,7 @@ function product() {
       onclick: () => change({ pop: 'ratings' }, 'ratings') }),
     el('span', { box: [260, 140, 160, 28], text: money(p.price) }),
     el('span', { box: [260, 180, 400, 22], text: (p.free ? 'FREE delivery ' : '$9.99 delivery ') + p.date }),
-    el('button', { 'data-id': 'add-' + p.id, box: [260, 220, 180, 40], text: 'Add to cart' }))
+    el('button', { 'data-id': 'add-' + p.id, box: [260, 220, 180, 40], text: 'Add to cart', onclick: () => add(p) }))
 }
 
 function popups() {
@@ -204,6 +220,7 @@ function draw() {
   else if (state.query) listing()
   else home()
   popups()
+  count.textContent = 'Cart: ' + cart().length
   if (state.product && !drawn.startsWith('p')) window.scrollTo(0, 0)
   else if (at) window.scrollTo(0, at)
   drawn = state.product ? 'p' : 'list'

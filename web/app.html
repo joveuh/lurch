@@ -16,7 +16,7 @@
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #1e1e20; --side: #29292c; --group: #2a2a2d; --field: #3a3a3e; --ink: #f2f2f4; --ink-2: #a9a9b0;
+      --bg: #1e1e20; --side: #29292c; --group: #2a2a2d; --field: #3a3a3e; --ink: #f2f2f4; --ink-2: #bcbcc3;
       --line: rgba(255, 255, 255, .1); --edge: rgba(255, 255, 255, .16); --hover: rgba(255, 255, 255, .06); --pick: rgba(255, 255, 255, .13);
       --track: rgba(255, 255, 255, .08); --raised: #5c5c62; --off: rgba(255, 255, 255, .24);
       --ok: #6fd58a; --warn-dot: #f0a830; --warn-wash: #3d3118; --bad: #ff9a91; --bad-wash: #452321;
@@ -163,6 +163,24 @@
   td.whole { white-space: nowrap; }
   td .pair { justify-content: flex-end; }
   td .pair > :first-child { flex: none; }
+  /* the table of steps: the choices keep their names in view while the rows scroll under them */
+  .lead { margin: 0 2px 8px; }
+  .steps { -webkit-user-select: none; user-select: none; }
+  .steps thead th { position: sticky; top: 0; z-index: 1; padding: 10px 8px; text-align: center; background: var(--group); border-bottom: 1px solid var(--line); }
+  .steps thead th:first-child { width: 100%; padding-left: 14px; text-align: left; border-top-left-radius: 11px; }
+  .steps thead th:last-child, .steps.no-word thead th:nth-child(3) { border-top-right-radius: 11px; }
+  .steps .name { min-height: 0; }
+  .steps tbody tr:first-child > * { border-top: 0; }
+  .steps .help { margin-top: 0; }
+  .steps .risk { color: var(--bad); }
+  .steps td, .steps td:last-child { padding: 0; height: 1px; vertical-align: middle; }                /* so that a label can fill its cell */
+  .steps td.about { height: auto; padding: 4px 8px 8px 14px; }
+  .steps td label { display: grid; place-items: center; min-width: 48px; height: 100%; min-height: 44px; }
+  .steps tr:not([hidden]) td label:hover:not(:has(:disabled)) { background: var(--hover); }
+  .steps input { appearance: none; width: 18px; height: 18px; margin: 0; border: 1px solid var(--ink-2); border-radius: 50%; background: var(--field); }
+  .steps input:checked { border: 5px solid var(--fill); background: #fff; }
+  .steps input:disabled { opacity: .5; }
+  .no-word .with-word { display: none; }
   .outcome { display: inline-block; white-space: nowrap; }      /* plain words: a filled shape would look like a button */
   .outcome::first-letter { text-transform: uppercase; }
   .outcome.error { color: var(--bad); }
@@ -401,26 +419,26 @@
             <div class="control"><input type="checkbox" role="switch" class="switch" id="auto"><p class="help" id="auto-note"></p></div>
           </div>
           <div class="row">
-            <div class="name"><label for="ask-before">Ask for a Go before</label></div>
-            <div class="control">
-              <select id="ask-before" aria-describedby="ask-note">
-                <option value="sending">Sending, booking, paying and deleting</option>
-                <option value="paying">Booking, paying and deleting</option>
-                <option value="nothing">Nothing</option>
-              </select>
-              <p class="help" id="ask-note" aria-live="polite"></p>
-            </div>
-          </div>
-          <div class="row">
             <div class="name"><label for="voice-confirm">Spoken yes and no</label></div>
             <div class="control"><input type="checkbox" role="switch" class="switch" id="voice-confirm">
               <p class="help" id="confirm-note"></p></div>
           </div>
-          <div class="row">
-            <div class="name"><label for="go-word">A word with Go for paying and deleting</label></div>
-            <div class="control"><input type="checkbox" role="switch" class="switch" id="go-word" aria-describedby="word-note">
-              <p class="help" id="word-note"></p></div>
-          </div>
+        </div>
+        <h3>__STEPS_TITLE__</h3>
+        <p class="help lead" id="steps-note" aria-live="polite"></p>
+        <table class="group steps" id="steps" aria-describedby="steps-note">
+          <thead><tr><th scope="col">Step</th><th scope="col">Do it</th><th scope="col">Ask me</th><th scope="col" class="with-word">Ask me, with the word</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <h3>These always ask, whatever you choose above</h3>
+        <div class="group">
+          <div class="row"><div class="name"><span>Every step in some apps</span></div><div class="control"><span class="value" id="always-apps"></span></div></div>
+          <div class="row"><div class="name"><span>Typing near a password</span></div><div class="control"><span class="value">In a window with a password field, unless the cursor is clearly in another field.</span></div></div>
+          <div class="row"><div class="name"><span>Running a command</span></div><div class="control"><span class="value">Return in a code editor, code in a browser's address bar or developer tools, and the keys that open Spotlight.</span></div></div>
+          <div class="row"><div class="name"><span>__APP_NAME__'s own settings</span></div><div class="control"><span class="value">Any step that could change them from another app, so that only you can loosen them.</span></div></div>
+          <div class="row"><div class="name"><span>Keys that could land anywhere</span></div><div class="control"><span class="value">When __APP_NAME__ can't tell which app, window or field would get them.</span></div></div>
+          <div class="row"><div class="name"><span>A long task</span></div><div class="control"><span class="value" id="always-long"></span></div></div>
+          <div class="row"><div class="name"><span>A task you didn't give</span></div><div class="control"><span class="value">One from an outside agent, a script or another web page. Every step in the table above then asks.</span></div></div>
         </div>
         <h3>Always on</h3>
         <div class="group" id="lists-note">
@@ -441,7 +459,7 @@
               <div class="status" id="status" role="status" aria-live="polite"></div>
               <button id="stop" type="button" hidden>Stop</button>
             </div>
-            <p class="help" id="hint">Hold Talk, or hold Space, and speak. Say stop to stop. Plain commands like open Safari run at once. A command given here goes to the app you were in just before.</p>
+            <p class="help" id="hint">Hold Talk, or hold Space, and speak. Say stop to stop.</p>
           </form>
         </div>
         <h3>Messages</h3>
@@ -608,24 +626,61 @@ function renderCards() {
 
 // the switches and pop-ups that hold 1 setting each: the control's id, then the setting
 const SWITCHES = { auto: "auto_mode", quick: "quick_commands", aside: "step_aside", notify: "notify", thinking: "local_thinking",
-                   shots: "send_screenshots", "voice-confirm": "voice_confirm", "go-word": "go_word" };
-const CHOICES = { "claude-model": "claude_model", effort: "claude_effort", "claude-auth": "claude_auth", voice: "voice_path", speak: "speak",
-                  "ask-before": "ask_before" };
-const USUAL = { effort: "low", "ask-before": "sending" };       // shown when the server doesn't say
+                   shots: "send_screenshots", "voice-confirm": "voice_confirm" };
+const CHOICES = { "claude-model": "claude_model", effort: "claude_effort", "claude-auth": "claude_auth", voice: "voice_path", speak: "speak" };
+const USUAL = { effort: "low" };       // shown when the server doesn't say
 
-// what each level of "Ask for a Go before" means: under that setting, and for Auto mode above it
 const VOICE_NOTE = { true: "Say go or no to answer a card.", false: "Off. Every card takes a click." };
-const WORD_NOTE = {
-  true: `When a step pays, deletes, runs a command or could change ${APP_NAME}'s own settings, the card shows a word. Say go with that word, as in "go maple". A web page or a video that is playing can't answer for you, because it doesn't know the word.`,
-  false: "Off. A plain go answers every card, so sound from a web page or a video could answer for you." };
-const ASK_NOTES = {
-  sending: { ask: "Every step that sends, submits, books, pays or deletes waits for your Go.",
-             auto: "On. It clicks and types by itself, and stops before anything that sends, submits, books, pays or deletes." },
-  paying: { ask: "Your command is the Go for sending and submitting. Booking, paying and deleting still wait for you.",
-            auto: "On. It clicks, types and sends by itself, and stops before anything that books, pays or deletes." },
-  nothing: { ask: `Your command is the Go for every step, paying and deleting included. Text on a web page or in an email can then make ${APP_NAME} send, pay or delete with no card for you to stop it. Apps that always ask, such as Terminal and System Settings, still do, and so does any step that could run a command or change ${APP_NAME}'s own settings.`,
-             auto: "On. It does nearly every step by itself. The next setting says which ones still ask." },
-};
+
+// ---- the table under Safety: 1 row for each kind of step, and 1 mark in each row
+const { rows: STEPS, terminals: TERMINALS } = __STEPS__;
+const CHOICE_NAMES = { do: "Do it", ask: "Ask me", word: "Ask me, with the word" };
+const RISKY = ["pay", "delete"];                // what words on a page could make it do once no card stops it
+const listed = (names, last = "and") => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} ${last} ${names.at(-1)}`;
+const BUILT_IN = new Set(Object.values(STEPS).flatMap((step) => step.words));
+const ownWords = () => state.settings.stop_words.filter((word) => !BUILT_IN.has(word.trim().toLowerCase()));
+
+for (const [kind, step] of Object.entries(STEPS)) {
+  $("steps").tBodies[0].append(el("tr", { class: "step", id: "step-" + kind },
+    el("td", { class: "about", role: "rowheader", "aria-labelledby": `step-${kind}-name` },
+      el("div", { class: "name" }, el("span", { id: `step-${kind}-name` }, step.name)),
+      el("div", { class: "control" }, el("p", { class: "help examples" }, step.examples), el("p", { class: "help risk", hidden: true }))),
+    ...Object.entries(CHOICE_NAMES).map(([choice, says]) => el("td", { class: choice === "word" && "with-word" }, el("label", {},
+      el("input", { type: "radio", name: "step-" + kind, value: choice, "aria-label": `${step.name}: ${says}`, onchange: (ev) => {
+        // with spoken answers off 1 column stands for both ways to ask, and the stricter one is kept for when they are on again
+        const joined = choice === "ask" && !state.settings.voice_confirm && step.start === "word";
+        save({ ["step_" + kind]: joined ? "word" : choice }, ev.target);
+      } }))))));
+}
+
+function renderSteps() {
+  const s = state.settings, own = ownWords(), spoken = Boolean(s.voice_confirm);
+  $("steps").classList.toggle("no-word", !spoken);
+  $("step-own").hidden = !own.length;
+  $("step-own").querySelector(".examples").textContent = `Buttons and menu items with ${listed(own, "or")} in the name.`;
+  for (const kind of Object.keys(STEPS)) {
+    const row = $("step-" + kind), value = s["step_" + kind], shown = value === "word" && !spoken ? "ask" : value;
+    for (const mark of row.querySelectorAll("input")) {
+      mark.checked = mark.value === shown;
+      mark.disabled = !s.auto_mode;
+    }
+    const risk = row.querySelector(".risk");
+    risk.hidden = !(RISKY.includes(kind) && value === "do" && s.auto_mode);
+    risk.textContent = risk.hidden ? "" : `Words on a web page or in an email could then make ${APP_NAME} ${kind} with no card.`;
+  }
+  $("steps-note").textContent = !s.auto_mode ? "This counts only while Auto mode is on."
+    : !spoken ? "With \u201cAsk me\u201d, a card waits for your click."
+    : "With \u201cAsk me\u201d, a card waits for a click or a spoken go. With the word, a spoken go counts only when you add the word "
+      + "on the card, as in \u201cgo maple\u201d, so a web page or a video that is playing can\u2019t answer for you.";
+  const apps = s.always_ask_apps.filter((app) => app !== "System Preferences");
+  const others = apps.filter((app) => app !== "Terminal" && TERMINALS.includes(app));
+  const names = apps.filter((app) => !others.includes(app)).map((app) => app === "Terminal" && others.length ? "Terminal and similar apps" : app);
+  $("always-apps").textContent = !names.length ? "None. The list in settings.json is empty."
+    : `${listed(names)}. They can change anything on this Mac.`
+      + (apps.includes("System Settings") ? " Only closing or hiding System Settings doesn\u2019t ask." : "");
+  $("always-long").textContent = `After ${s.max_actions} steps or ${s.max_minutes} minutes when the last steps brought nothing new, `
+    + `and at ${s.max_total_actions} steps or ${s.max_total_minutes} minutes.`;
+}
 
 function renderSettings() {
   const s = state.settings;
@@ -639,13 +694,9 @@ function renderSettings() {
     if (![...$(id).options].some((o) => o.value === value)) $(id).append(el("option", { value }, value));    // set in settings.json
     $(id).value = value;
   }
-  const level = ASK_NOTES[$("ask-before").value] ?? ASK_NOTES.sending;
-  $("ask-before").disabled = !s.auto_mode;
-  $("auto-note").textContent = s.auto_mode ? level.auto : "Off. Every click and keystroke asks you first.";
-  $("ask-note").textContent = s.auto_mode ? level.ask : "This counts only while Auto mode is on.";
+  $("auto-note").textContent = s.auto_mode ? "On. It clicks and types by itself." : "Off. Every click and keystroke asks you first.";
   $("confirm-note").textContent = VOICE_NOTE[Boolean(s.voice_confirm)];
-  $("go-word").disabled = !s.voice_confirm;
-  $("word-note").textContent = s.voice_confirm ? WORD_NOTE[s.go_word !== false] : "This counts only while Spoken yes and no is on.";
+  renderSteps();
   $("voice-note").textContent = {
     app: "Hold Talk on this page and speak. A script that posts text here works the same way.",
     handy: "Handy's hook sends each transcript here. " + (s.wake_words.length
@@ -909,7 +960,7 @@ async function save(patch, control) {
   }
   render();
   if (models) renderModels();
-  report(control.closest(".row"), refused);
+  report(control.closest(".row, .step"), refused);
 }
 
 async function loop() {

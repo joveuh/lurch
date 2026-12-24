@@ -226,54 +226,82 @@ async function permissionInABrowser() {
   dom.window.close()
 }
 
-// "Ask for a Go before" on the Safety page, and the notes around it, which have to agree with the level
-async function askBefore() {
-  const { dom, $, open, settings } = await load()
+// the table on the Safety page: 1 row for each kind of step with 1 mark in it, and the notes around it, which have to agree
+async function stepsTable() {
+  const { dom, $, $$, open, settings } = await load()
   open('safety')
-  const select = $('#ask-before'), auto = $('#auto')
-  const change = (node) => node.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  const pick = async (level) => {
-    select.value = level
-    change(select)
-    await waitFor(level + ' to be saved', async () => (await settings()).ask_before === level)
-    await waitFor('the page to show it', () => select.value === level && !select.disabled)
+  const change = (node, checked) => { node.checked = checked; node.dispatchEvent(new dom.window.Event('change', { bubbles: true })) }
+  const mark = (kind, choice) => $(`#step-${kind} input[value=${choice}]`)
+  const marked = (kind) => $$(`#step-${kind} input`).filter((i) => i.checked).map((i) => i.value).join(' ')
+  const pick = async (kind, choice, saved = choice) => {
+    change(mark(kind, choice), true)
+    await waitFor(`${kind} to be saved as ${saved}`, async () => (await settings())['step_' + kind] === saved)
+    await waitFor('the page to show it', () => marked(kind) === choice && !mark(kind, choice).disabled)
   }
-  assert.equal($('label[for=ask-before]').textContent, 'Ask for a Go before')
-  assert.deepEqual([...select.options].map((o) => [o.value, o.textContent]), [
-    ['sending', 'Sending, booking, paying and deleting'], ['paying', 'Booking, paying and deleting'], ['nothing', 'Nothing']])
-  assert.equal(select.value, 'sending')
-  assert.equal($('#ask-note').textContent, 'Every step that sends, submits, books, pays or deletes waits for your Go.')
-  assert.match($('#auto-note').textContent, /stops before anything that sends, submits, books, pays or deletes/)
+  const shown = () => $$('#steps tbody tr').filter((tr) => !tr.hidden)
+  assert.equal($$('#s-safety h3')[0].textContent, 'Which steps ask you first')
+  assert.deepEqual($$('#steps thead th').map((th) => th.textContent), ['Step', 'Do it', 'Ask me', 'Ask me, with the word'])
+  assert.deepEqual(shown().map((tr) => [tr.id.slice(5), tr.querySelector('.name').textContent, marked(tr.id.slice(5))]), [
+    ['search', 'Search a site or an app', 'do'], ['message', 'Send a message or an email', 'ask'],
+    ['post', 'Post or publish', 'ask'], ['form', 'Submit a form or apply', 'ask'],
+    ['invite', 'Invite or connect with someone', 'ask'], ['agree', 'Sign in, sign or confirm', 'ask'],
+    ['book', 'Book or reserve', 'ask'], ['pay', 'Pay, buy, order or subscribe', 'word'],
+    ['delete', 'Delete, remove or unsubscribe', 'word'], ['quit', 'Quit an app', 'ask'],
+    ['restart', 'Restart, shut down or log out', 'word']])
+  for (const tr of shown()) assert.ok(tr.querySelector('.examples').textContent.length > 10)
+  assert.equal(mark('pay', 'word').getAttribute('aria-label'), 'Pay, buy, order or subscribe: Ask me, with the word')
+  assert.equal($('#ask-before'), null)                     // the drop-down and the switch that the table replaced
+  assert.equal($('#go-word'), null)
+  assert.equal($('#auto-note').textContent, 'On. It clicks and types by itself.')
   assert.equal($('#confirm-note').textContent, 'Say go or no to answer a card.')
-  const word = $('#go-word'), voice = $('#voice-confirm')
-  assert.ok(word.checked)
-  assert.match($('#word-note').textContent, /pays, deletes, runs a command or could change Lurch's own settings, the card shows a word/)
-  word.checked = false
-  change(word)
-  await waitFor('the word to be off', async () => (await settings()).go_word === false)
-  await waitFor('its note', () => $('#word-note').textContent.startsWith('Off. A plain go answers every card'))
-  word.checked = true
-  change(word)
-  await waitFor('the word to be on again', async () => (await settings()).go_word === true)
-  voice.checked = false
-  change(voice)
-  await waitFor('both notes', () => word.disabled && $('#confirm-note').textContent === 'Off. Every card takes a click.')
-  voice.checked = true
-  change(voice)
-  await waitFor('spoken answers to be on again', () => !word.disabled)
-  await pick('paying')
-  await waitFor('its note', () => $('#ask-note').textContent
-    === 'Your command is the Go for sending and submitting. Booking, paying and deleting still wait for you.')
-  assert.match($('#auto-note').textContent, /stops before anything that books, pays or deletes/)
-  await pick('nothing')
-  await waitFor('its note', () => $('#ask-note').textContent.includes('with no card for you to stop it'))
-  assert.match($('#auto-note').textContent, /does nearly every step by itself/)
-  assert.doesNotMatch($('#auto-note').textContent + $('#confirm-note').textContent, /stops before/)
-  auto.checked = false
-  change(auto)
-  await waitFor('the select to be off', () => select.disabled)
-  assert.equal(select.value, 'nothing')
-  assert.equal($('#ask-note').textContent, 'This counts only while Auto mode is on.')
+  assert.match($('#steps-note').textContent, /a spoken go counts only when you add the word on the card/)
+  assert.match($('#always-apps').textContent, /^System Settings, Terminal and similar apps, /)
+
+  // 1 row changes and no other does
+  const before = await settings()
+  await pick('message', 'word')
+  const after = await settings()
+  assert.deepEqual(Object.keys(after).filter((k) => JSON.stringify(after[k]) !== JSON.stringify(before[k])), ['step_message'])
+
+  // paying and deleting say what "Do it" risks there, and other rows say nothing
+  const risk = (kind) => $(`#step-${kind} .risk`)
+  assert.ok(risk('pay').hidden && risk('delete').hidden)
+  await pick('pay', 'do')
+  await pick('delete', 'do')
+  await pick('book', 'do')
+  assert.equal(risk('pay').hidden, false)
+  assert.match(risk('pay').textContent, /^Words on a web page or in an email could then make .+ pay with no card\.$/)
+  assert.match(risk('delete').textContent, /delete with no card\.$/)
+  assert.ok(risk('book').hidden)
+  await pick('delete', 'ask')
+  assert.ok(risk('delete').hidden)
+
+  // with spoken answers off the 2 ways to ask are 1, and what was chosen is still there when they are on again
+  const voice = $('#voice-confirm'), table = $('#steps')
+  change(voice, false)
+  await waitFor('1 way to ask', () => table.classList.contains('no-word') && marked('message') === 'ask')
+  assert.equal((await settings()).step_message, 'word')
+  assert.equal($('#confirm-note').textContent, 'Off. Every card takes a click.')
+  assert.equal($('#steps-note').textContent, 'With \u201cAsk me\u201d, a card waits for your click.')
+  await pick('restart', 'do')
+  await pick('restart', 'ask', 'word')                     // it starts with the word, so that is what it goes back to
+  change(voice, true)
+  await waitFor('both ways to ask', () => !table.classList.contains('no-word') && marked('message') === 'word')
+  assert.equal(marked('restart'), 'word')
+
+  // a word that the owner added gets a row of its own
+  assert.ok($('#step-own').hidden)
+  await fetch(base + '/voice/settings', { method: 'POST', body: JSON.stringify({ stop_words: [...before.stop_words, 'launch'] }),
+    headers: { 'Content-Type': 'application/json', 'X-Lurch-Token': dom.window.eval('TOKEN') } })
+  await pick('quit', 'do')                                 // the page reads the settings again with the next change
+  await waitFor('the row for it', () => !$('#step-own').hidden)
+  assert.equal($('#step-own .examples').textContent, 'Buttons and menu items with launch in the name.')
+
+  change($('#auto'), false)
+  await waitFor('the marks to be off', () => $$('#steps input').every((i) => i.disabled))
+  assert.equal(marked('pay'), 'do')
+  assert.ok(risk('pay').hidden)
+  assert.equal($('#steps-note').textContent, 'This counts only while Auto mode is on.')
   assert.equal($('#auto-note').textContent, 'Off. Every click and keystroke asks you first.')
   dom.window.close()
 }
@@ -298,7 +326,7 @@ async function cardAboutSettings() {
   await waitFor('the card to be what is left', idle)
 }
 
-const parts = { askBefore, cardAboutSettings, speech, nothingDownloaded, shortcutInTheApp, shortcutInABrowser, permissionInTheApp, permissionInABrowser }
+const parts = { stepsTable, cardAboutSettings, speech, nothingDownloaded, shortcutInTheApp, shortcutInABrowser, permissionInTheApp, permissionInABrowser }
 await parts[which]()
 console.log('settings page: all checks passed')
 process.exit(0)

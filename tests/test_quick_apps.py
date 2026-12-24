@@ -166,14 +166,14 @@ class Peekaboo(WindowStandIn):
     def setUp(self):
         super().setUp()
         self.settings.update({"quick_commands": True})
-        self.mac(apps={"Notes": 11, "Claude": 12}, windows={11: [row(1, 0, key=True)],
-                                                            12: [row(5, 0), row(6, 1, shown=False)]})
+        self.mac(apps={"Notes": 11, "Claude": 12}, takes=60,
+                 windows={11: [row(1, 0, key=True)], 12: [row(5, 0), row(6, 1, shown=False)]})
 
     def timed(self, said):
         began = time.time()
         self.engine.start(said)
         self.wait_done()
-        self.assertLess(time.time() - began, 3.0)        # Peekaboo's own answer takes 4 seconds, and isn't waited for
+        self.assertLess(time.time() - began, 30)         # Peekaboo's own answer takes 60 seconds, and isn't waited for
         return [a[:-2] for a in self.argv() if a[:2] in (["window", "minimize"], ["app", "hide"])]
 
     def test_minimizing_takes_the_window_in_front_by_its_number(self):

@@ -91,7 +91,7 @@ class PretendScreenTests(unittest.TestCase):
         self.addCleanup(self.mac.remove)
         self.addCleanup(self.mac.browser.close)
         self.engine = tv.Engine(settings=settings, backend=self.mac, port=0)
-        self.run_ = tv.Run("try it", "api", "Claude", settings)
+        self.run_ = tv.Run("try it", "typed", "Claude", settings)
         self.engine.hub.run = self.run_
 
     def open(self, page):
@@ -228,7 +228,7 @@ class PretendScreenTests(unittest.TestCase):
         self.click("Open profile")
         name = next(label for label in self.run_.labels.values() if label.startswith("Message to "))
         time.sleep(0.2)                                    # until the owner's click can be told from Lurch's
-        self.mac.owner_goes_to_chat(["see you\n"] * 3, letter=0.02, rest=1.0)
+        self.mac.owner_goes_to_chat(["see you\n"] * 3, letter=0.02, rest=3.0)
         self.assertIn("Team Chat is in front of it now", self.use("see"))
         self.click(name)
         self.use("hotkey", keys="cmd,v")

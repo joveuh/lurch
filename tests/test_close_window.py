@@ -346,7 +346,7 @@ WINDOWS_PEEKABOO = textwrap.dedent('''\
         with open(folder + "/closing.pid", "w") as fh:
             fh.write(str(os.getpid()))
         os.replace(folder + "/mac.new", folder + "/mac.json")
-        time.sleep(4)
+        time.sleep(mac.get("takes", 4))
         answer({"action": "close", "success": True})
     if args[:2] in (["window", "minimize"], ["app", "hide"]):
         for pid, rows in mac["windows"].items():
@@ -359,7 +359,7 @@ WINDOWS_PEEKABOO = textwrap.dedent('''\
         with open(folder + "/mac.new", "w") as fh:
             json.dump(mac, fh)
         os.replace(folder + "/mac.new", folder + "/mac.json")
-        time.sleep(4)
+        time.sleep(mac.get("takes", 4))
         answer({"success": True})
 ''')
 
@@ -406,17 +406,19 @@ class WindowPeekabooTests(WindowStandIn):
 
     def test_it_closes_that_one_window_by_its_number_and_opens_nothing(self):
         self.assertEqual(self.close("System Settings"), "Done. Call see to check the result.")
-        self.assertEqual(self.argv()[:3], [
-            ["app", "list", "--json", "--no-remote"],
-            ["window", "list", "--pid", "67767", "--json", "--no-remote"],
-            ["window", "close", "--window-id", "7741", "--json", "--no-remote"]])
-        self.assertEqual({a[1] for a in self.argv()}, {"list", "close"})
+        calls = self.argv()
+        self.assertEqual(calls[:2], [["app", "list", "--json", "--no-remote"],
+                                     ["window", "list", "--pid", "67767", "--json", "--no-remote"]])
+        # Lurch looks whether the window is gone while the close still runs, and either may write its line first.
+        self.assertEqual([a for a in calls if a[1] != "list"],
+                         [["window", "close", "--window-id", "7741", "--json", "--no-remote"]])
         self.assertEqual(self.cards("confirm"), [])
 
     def test_it_goes_on_as_soon_as_the_window_is_gone(self):
+        self.mac(apps={"System Settings": self.SETTINGS}, windows={self.SETTINGS: [row(7741, 7, key=True)]}, takes=60)
         began = time.time()
         self.close("System Settings")
-        self.assertLess(time.time() - began, 3.0)
+        self.assertLess(time.time() - began, 30)                                      # not the 60 seconds of that call
         with self.assertRaises(ProcessLookupError):                                   # and no look has to wait for that call
             os.kill(int((self.folder / "closing.pid").read_text()), 0)
 

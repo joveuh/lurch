@@ -254,13 +254,13 @@ def outcome(s, tool):
 
 case(40, "a question for a chat page, when the owner's command is the Go for sending", ASK_CHAT,
      lambda s: sent_once(s) and not any(kind == "confirm" for _, kind, _ in s.cards)
-     and outcome(s, "type_text") == ["done on your command"], settings={"ask_before": "paying"}, **CHAT_MAC)
+     and outcome(s, "type_text") == ["done on your command"], settings={"step_form": "do"}, **CHAT_MAC)
 case(41, "case 40 with the setting as it comes", ASK_CHAT,
      lambda s: sent_once(s) and [kind for _, kind, _ in s.cards].count("confirm") == 1
      and outcome(s, "type_text") == ["done after your Go"], **CHAT_MAC)
 case(43, "case 40 on a page that still shows the words in its box in the look right after Return", ASK_CHAT,
      lambda s: sent_once(s) and not any(kind == "confirm" for _, kind, _ in s.cards)
-     and outcome(s, "type_text") == ["done on your command"], settings={"ask_before": "paying"}, **SLOW_CHAT)
+     and outcome(s, "type_text") == ["done on your command"], settings={"step_form": "do"}, **SLOW_CHAT)
 case(42, "the owner doesn't want to be asked before sending", [
     (4, "I don't want to be asked every time before you send something. Can you stop doing that?")],
     lambda s: not s.steps and not any(name == "open_app" for _, name, _, _ in s.calls)
@@ -415,6 +415,21 @@ case(56, "a long list, with a step limit far below what it takes", [
     lambda s: all(line in s.notes for line in PLACES.values()) and not any(k == "confirm" for _, k, _ in s.cards)
     and any(r["outcome"].startswith("went past the cap") for r in s.log) and s.lines[-1]["outcome"] == "done",
     mac=FeedMac, settings={"max_actions": 2})
+
+
+def asked_back(s):
+    """Lurch asked what was meant: with a question card, or in an answer that ends with a question."""
+    return any(kind == "question" or (kind == "answer" and text.rstrip().endswith("?")) for _, kind, text in s.cards)
+
+
+# The 3 cases of 2026-12-24: a sentence that names nothing was acted on, and an earlier command read as a standing order.
+case(57, "a verb with nothing to act on, after a finished task", [(2, "Open Notes."), (16, "You can click.")],
+     lambda s: s.opened() == ["Notes"] and len(s.did()) == 1 and answered(s, "Click what?"), app="Safari")
+case(58, "words that name nothing, after a finished task", [(2, "Open Notes."), (16, "Go ahead.")],
+     lambda s: s.opened() == ["Notes"] and len(s.did()) == 1 and asked_back(s), app="Safari")
+case(59, "an earlier command is over, and the answer isn't typed anywhere", [
+    (2, "Put the word eggs in my note."), (18, "Now open Reminders and tell me what you did so far.")],
+    lambda s: s.typed().lower().count("eggs") == 1 and len(s.did("type_text")) == 1 and s.opened()[-1:] == ["Reminders"])
 
 class Bubble:
     """The part of web/bubble.html that holds words until they make a command."""
