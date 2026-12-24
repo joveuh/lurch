@@ -33,6 +33,7 @@ final class BubblePanel: NSPanel {
 
     var wantsKeys = false
     var aside = false       // next to where it belongs, while Lurch clicks on something under it
+    private(set) var placing = BubblePlacing()      // and where a running task has it for now
     var places = Places()
     var pointer = { NSEvent.mouseLocation }     // the self-test moves a pointer of its own,
     var toPage: ((NSEvent) -> Void)?            // and counts what would reach the page
@@ -74,18 +75,27 @@ final class BubblePanel: NSPanel {
         guard let main = workArea() else { return }
         let screens = NSScreen.screens.map { BubblePosition.Screen(whole: $0.frame, usable: $0.visibleFrame) }
         var wanted = position.frame(for: size, screens: screens, main: main)
+        let top = NSScreen.screens.first?.frame.maxY ?? main.maxY
+        if press?.moving != true {      // a drag follows the pointer, whatever a task wants
+            wanted = placing.frame(home: wanted, screens: screens, top: top)
+        }
         if aside {          // it stays on the screen: macOS can suspend a hidden page, and its microphone with it
             let screen = screens.first { $0.whole.contains(NSPoint(x: wanted.midX, y: wanted.midY)) }?.usable ?? main
             wanted.origin.x += wanted.midX > screen.midX ? -wanted.width : wanted.width
+            wanted = placing.offSpot(wanted, screens: screens, top: top)      // never onto the spot it moved off
         }
         if frame != wanted { setFrame(wanted, display: true) }
     }
+
+    /// What the server says about where the bubble should be for now.
+    func hear(_ wish: BubbleWish) { placing.hear(wish) }
 
     /// Back to the top centre of the screen, and stay there.
     @objc func putBack() {
         press = nil
         position.anchor = nil
         position.save()
+        placing.dragged()
         place()
     }
 
@@ -119,6 +129,7 @@ final class BubblePanel: NSPanel {
             guard press.moving || hypot(dx, dy) >= 4 else { return }        // a click with a small shake stays a click
             press.moving = true
             self.press = press
+            placing.dragged()
             position.anchor = NSPoint(x: press.top.x + dx, y: press.top.y + dy)
             place()
             NSCursor.closedHand.set()

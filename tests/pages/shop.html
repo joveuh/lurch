@@ -80,7 +80,16 @@ function change(set, why) {
 
 function search(words) {
   report({ type: 'search', id: 'q', value: words })
-  change({ query: words, product: '', shown: 10 }, 'search')
+  arrive({ query: words, product: '', shown: 10 }, 'search')
+}
+
+// at testshop.example the results come late, as a big shop's do: the page says that they are loading, then lists them
+let loading = false
+function arrive(set, why) {
+  if (location.hostname !== 'testshop.example') return change(set, why)
+  loading = true
+  draw()
+  setTimeout(() => { loading = false; change(set, why) }, 2000)
 }
 
 // ---- the search box fills in a suggestion, selected, as a browser does
@@ -216,7 +225,10 @@ function draw() {
   const at = window.scrollY
   body.replaceChildren()
   over.replaceChildren()
-  if (state.product) product()
+  if (loading) {
+    document.body.style.height = '824px'
+    body.append(el('div', { 'aria-busy': 'true', 'aria-label': 'loading search results', box: [260, 16, 400, 40] }))
+  } else if (state.product) product()
   else if (state.query) listing()
   else home()
   popups()
@@ -244,8 +256,11 @@ if (window.quirks.has('moves')) {
     form.append(el('button', { type: 'button', 'data-id': 'late', box: [868, 14, 220, 36], text: 'Sign up for deals' }))
   }, 1000), { once: true })
 }
-if (params.get('q')) { q.value = params.get('q'); change({ query: params.get('q') }, 'address') }
 if (params.get('banner') === 'off') state.banner = false
+if (params.get('q')) {
+  q.value = params.get('q');
+  (params.has('loaded') ? change : arrive)({ query: params.get('q') }, 'address')
+}
 draw()
 </script>
 </body>

@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
-from test_lurch import call, say  # noqa: E402
+from test_lurch import call, say, question  # noqa: E402
 from test_review3 import Gate  # noqa: E402
 
 INVITE, PLAIN, SEND = "Invite Jane Doe to connect", "Send without a note", "Send"
@@ -37,7 +37,7 @@ class Invitations(Gate):
             for card in self.cards("confirm"):
                 if card["waiting"] and card["id"] not in seen:
                     seen.add(card["id"])
-                    self.asked.append(card["text"])
+                    self.asked.append(question(card))
                     self.hub.answer(card["id"], "go")
             tv.time.sleep(0.02)
         self.wait_done()

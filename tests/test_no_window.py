@@ -127,7 +127,7 @@ class Mac(shared.SharedMac):
         return {**super().answers(), "unseen_processes": real, "press_shortcut": self.press_shortcut,
                 "leave_menu": lambda pid, path: self.leave_menu(pid, path),
                 "built_on_chromium": lambda bundle: "Chrome" in (bundle or "") or "Brave" in (bundle or ""),
-                "seconds_since": lambda events: 999.0,
+                "seconds_since": lambda events, states=(1,): 999.0,
                 "front_frame": lambda pid: None if self.bare else self.of(pid) and self.of(pid)["frame"]}
 
     def leave_menu(self, pid, path):

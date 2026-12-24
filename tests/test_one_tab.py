@@ -10,8 +10,10 @@ Run everything with:  python3 -m unittest discover -s tests
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -60,33 +62,81 @@ class OneTab(unittest.TestCase):
     def shown(self):
         return self.mac.browser("state")["url"]
 
-    def test_3_calls_for_1_site_reach_the_browser_as_1(self):
+    def keys(self):
+        return [what for kind, _, what in self.mac.landed if kind == "key"]
+
+    def test_3_calls_for_1_site_make_1_tab_and_each_page_loads(self):
+        """On 2026-12-24 the second address was refused, and the model typed it into the address bar letter by letter."""
+        self.mac.browser("clipboard", text="the owner's")
         self.open(KETTLE)
-        again, same = self.open(GRINDER), self.open(KETTLE)
-        self.assertEqual((self.reached, self.tabs()), ([KETTLE], 2))
-        self.assertIn("testshop.example is open already, in the tab you opened for it in this task", again)
-        self.assertIn("The address you sent wasn't loaded.", again)
-        self.assertIn("That is the address it was opened with.", same)
-        for told in (again, same):
-            self.assertIn("call hotkey with cmd,r", told)
-            self.assertIn("For the site's first page", told)
-            self.assertIn('results for "kettle"', told)                  # a fresh look of that tab
-            self.assertNotIn('results for "espresso"', told)
+        again = self.open(GRINDER)
+        self.assertEqual((self.shown(), self.reached, self.tabs()), (GRINDER, [KETTLE], 2))
+        self.assertIn("It was loaded in the tab that was open", again)
+        self.assertIn('results for "grinder"', again)                   # a fresh look of the page it asked for
+        self.assertEqual(self.keys(), ["cmd+l", "cmd+a", "cmd+v", "return"])        # and not 1 letter
+        self.assertEqual(self.mac.browser("state")["clipboard"], "the owner's")
+        self.assertTrue(self.run_.trail[-1][1].endswith("in the tab it has"), self.run_.trail)
+        self.open(KETTLE)
+        self.assertEqual((self.shown(), self.tabs()), (KETTLE, 2))
+
+    def test_a_second_page_is_looked_at_once_it_has_taken_the_old_ones_place(self):
+        """The address bar shows the new address while the old page is still up."""
+        self.open(KETTLE)
+        look, old, until = self.mac._page, self.mac._page(), []
+
+        def late():
+            data = look()
+            if self.shown() != GRINDER:
+                return data
+            until.append(until[0] if until else time.time() + 0.8)
+            if time.time() >= until[0]:
+                return data
+            bar = next(e for e in data["ui_elements"] if e["label"] == "Address and search bar")
+            return {**old, "ui_elements": [bar if e["label"] == bar["label"] else e for e in old["ui_elements"]]}
+        self.mac._page = late
+        again = self.open(GRINDER)
+        self.assertIn('results for "grinder"', again)
+        self.assertNotIn('results for "kettle"', again)
+
+    def test_the_page_that_shows_already_isnt_loaded_again(self):
+        self.open(KETTLE)
+        same = self.open(KETTLE)
+        self.assertIn("That page is open already, in the tab you opened for it in this task, so nothing was loaded.", same)
+        self.assertIn("call hotkey with cmd,r", same)
+        self.assertEqual((self.keys(), self.tabs()), ([], 2))
+
+    def test_the_tab_in_front_takes_an_address_of_its_own_site_only(self):
+        """The owner's own tab, or one of an earlier task: the model says `same_tab`."""
+        self.use("see")
+        self.use("open_address", address=KETTLE, same_tab=True)
+        self.assertEqual((self.shown(), self.reached, self.tabs()), (KETTLE, [], 1))
+        self.use("open_address", address=PEOPLE, same_tab=True)         # another site never takes the place of this one
+        self.assertEqual((self.shown(), self.reached, self.tabs()), (PEOPLE, [PEOPLE], 2))
+
+    def test_an_address_bar_that_doesnt_take_the_keyboard_gets_nothing(self):
+        self.open(KETTLE)
+        area = {"role": "AXTextArea", "secret": False, "frame": (0, 0, 9, 9), "window": self.mac.frame_of(1), "text": "a draft",
+                "at": (7, 0), "takes": True}
+        with mock.patch.object(tv, "focused_field", return_value=area):
+            self.assertIn("The address bar didn't take the keyboard, so nothing was loaded.", self.open(GRINDER))
+        self.assertEqual((self.keys(), self.tabs()), (["cmd+l"], 2))
 
     def test_the_tab_that_was_opened_comes_back_when_another_one_shows(self):
         self.open(KETTLE)
         self.mac.browser("press", chord="cmd+1", count=1)               # the older tab is in front now
         self.assertEqual(self.shown(), OLDER)
         told = self.open(GRINDER)
-        self.assertEqual((self.shown(), self.reached), (KETTLE, [KETTLE]))
-        self.assertIn('results for "kettle"', told)
+        self.assertEqual((self.shown(), self.reached), (GRINDER, [KETTLE]))
+        self.assertIn('results for "grinder"', told)
+        self.mac.browser("press", chord="cmd+1", count=1)
+        self.assertEqual(self.shown(), OLDER)                           # and the owner's own tab is as it was
 
     def test_a_second_site_gets_a_tab_of_its_own(self):
         self.open(KETTLE)
         self.open(PEOPLE)
         self.open(GRINDER)
         self.assertEqual((self.reached, self.tabs()), ([KETTLE, PEOPLE], 3))
-        self.assertEqual(self.shown(), KETTLE)                          # and the shop's own tab is the one shown
+        self.assertEqual(self.shown(), GRINDER)                         # in the shop's own tab
 
     def test_a_new_tab_that_the_owner_asks_for_opens(self):
         self.open(KETTLE)
@@ -127,7 +177,10 @@ class TheLookThatComesBack(OneTab):
         self.assertIn("The page at testshop.example hasn't come up yet.", top)
         self.assertIn("Don't call open_address again", top)
 
-    test_3_calls_for_1_site_reach_the_browser_as_1 = test_the_tab_that_was_opened_comes_back_when_another_one_shows = None
+    test_3_calls_for_1_site_make_1_tab_and_each_page_loads = test_the_page_that_shows_already_isnt_loaded_again = None
+    test_the_tab_in_front_takes_an_address_of_its_own_site_only = None
+    test_an_address_bar_that_doesnt_take_the_keyboard_gets_nothing = None
+    test_the_tab_that_was_opened_comes_back_when_another_one_shows = None
     test_a_second_site_gets_a_tab_of_its_own = test_a_new_tab_that_the_owner_asks_for_opens = None
     test_a_tab_that_was_closed_opens_again = test_a_tab_that_the_owner_closed_opens_again = None
 

@@ -144,7 +144,7 @@ class SharedMac(tv.PeekabooBackend):
         return next((w for w in self.screen if w["pid"] == pid), None)
 
     def answers(self):
-        def ago(events):
+        def ago(events, states=(1,)):
             self.catch_up()
             kind = next(k for k, v in tv.Hands.EVENTS.items() if v == events)
             return time.time() - self.last.get(kind, 0.0)
@@ -308,7 +308,7 @@ class TypingBesideTheOwner(Shared):
                 self.mac.owner_clicks_into(OTHER)
                 self.mac.owner_types("see you", every=0.02)
                 self.mac.act("type_text", {"text": ", milk", "press_return": app == "press_return"})
-                self.assertEqual("".join(k for k in self.keys() if len(k) == 1), ", milk")
+                self.assertEqual(self.keys(), ["cmd+v"] + ["return"] * (app == "press_return"))
                 self.only_in()
                 self.assertEqual(self.text(), "eggs, milk")
                 self.assertEqual({where for where, _ in self.mac.theirs}, {OTHER})
@@ -367,8 +367,132 @@ class TypingBesideTheOwner(Shared):
         self.assertEqual((self.mac.landed, self.in_front()), ([], OTHER))
 
 
+class Clock:
+    """A clock of the test's own, which moves only when somebody waits, so a busy Mac doesn't move what happens past
+    a limit of Lurch's. `due` is what happens once it gets to a time, soonest first."""
+
+    def __init__(self):
+        self.now, self.due = time.time(), []
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        while self.due and self.due[0][0] <= self.now:
+            self.due.pop(0)[1]()
+
+    def after(self, seconds, what):
+        self.due.append((self.now + seconds, what))
+        self.due.sort(key=lambda each: each[0])
+
+
+class ATextGoesInWhole(Shared):
+    """On 2026-12-24 a text of 243 letters took 29 seconds, letter by letter. The owner's clipboard is borrowed for it."""
+
+    def refuses(self, late=None):
+        """A field that takes no paste, or 1 that takes what is on the clipboard this many seconds later, by a clock
+        that moves only when Lurch waits."""
+        if late is not None:
+            clock = Clock()
+            for name in ("time", "sleep"):
+                patch = mock.patch.object(time, name, getattr(clock, name))
+                patch.start()
+                self.addCleanup(patch.stop)
+
+        def paste():
+            put_in, self.mac.put_in = self.mac.put_in, lambda *_: setattr(self.mac, "put_in", put_in)
+            if late is not None:
+                clock.after(late, lambda: put_in(self.mac.by_id(NOTE), self.mac.board.words()))
+        self.mac.during["press"] = paste
+
+    def test_it_is_1_paste_and_the_owners_clipboard_is_as_it_was(self):
+        before, put = self.mac.board.held, []
+        write = self.mac.board.write
+        with mock.patch.object(self.mac.board, "write", side_effect=lambda held: (put.append(held), write(held))[1]):
+            self.assertEqual(self.mac.act("type_text", {"text": "a line, and 1 more\nbelow", "press_return": True}), "Done.")
+        self.assertEqual((self.text(), self.keys()), ("a line, and 1 more\nbelow", ["cmd+v", "return"]))
+        self.assertEqual((self.mac.board.held, self.mac.by_letters), (before, ""))
+        self.assertEqual([[kind for kind, _ in item] for item in put[0]],           # plain, and marked for clipboard histories
+                         [["public.utf8-plain-text", "org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"]])
+
+    def test_what_the_owner_copies_meanwhile_stays(self):
+        self.mac.during["press"] = lambda: self.mac.board.write(Board.of("newer"))
+        self.refusal("type_text", tv.Unconfirmed, text="milk", press_return=True)
+        self.assertEqual((self.mac.board.words(), "return" in self.keys()), ("newer", False))
+
+    def test_a_field_that_refuses_a_paste_is_typed_in_and_the_answer_says_so(self):
+        self.mac.by_id(NOTE).update(role="AXTextField")
+        self.refuses()
+        said = self.mac.act("type_text", {"text": "milk", "press_return": True})
+        self.assertEqual((self.text(), self.keys()), ("milk", ["cmd+v", *"milk", "return"]))
+        self.assertIn("typed letter by letter, because the field didn't take it as a paste", said)
+        self.assertEqual((self.mac.by_letters, self.mac.board.words()), ("the field didn't take it as a paste", "the owner's"))
+
+    def test_an_area_that_goes_on_reading_as_empty_gets_no_second_text_until_the_step_comes_again(self):
+        """Some editors draw their own text and always say they are empty: then letters after the paste would double it."""
+        self.refuses()
+        said = self.refusal("type_text", tv.Unconfirmed, text="milk", press_return=True)
+        self.assertIn("still reads as empty, as some editors always do, so Return wasn't pressed", said)
+        self.assertEqual(self.keys(), ["cmd+v"])
+        self.mac.act("type_text", {"text": "milk", "press_return": True})
+        self.assertEqual((self.text(), self.keys()), ("milk", ["cmd+v", *"milk", "return"]))
+
+    def test_a_paste_that_lands_after_the_clipboard_went_back_is_never_sent(self):
+        """It holds the owner's own words then. Return would send them."""
+        self.mac.PASTE_WAIT = 0.2
+        self.refuses(late=0.3)
+        said = self.refusal("type_text", tv.Unconfirmed, text="milk", press_return=True)
+        self.assertIn("It may be what the owner had on their clipboard", said)
+        self.assertEqual((self.text(), self.keys()), ("the owner's", ["cmd+v"]))
+
+    def test_what_a_search_field_held_makes_way_and_the_same_word_goes_in_again(self):
+        run = self.mac._run
+
+        def selects(argv, tail=None, **more):
+            said = run(argv, tail=tail, **more)
+            if argv[:2] == ["press", "cmd+a"]:
+                self.mac.by_id(NOTE)["at"] = (0, len(self.text()))
+            return said
+        self.mac._run = selects
+        for held, text in (("milk", "eggs"), ("oat milk", "milk"), ("milk", "milk")):
+            with self.subTest(held=held, text=text):
+                self.mac.by_id(NOTE).update(role="AXTextField", text=held, at=(len(held), 0))
+                self.mac.landed.clear()
+                self.mac.act("type_text", {"text": text, "replace": True})
+                self.assertEqual((self.text(), self.keys()), (text, ["cmd+a", "cmd+v"]))
+
+    def test_a_paste_that_the_owners_click_took_along_is_told_and_goes_out_again(self):
+        """They click in the very moment of the paste. Peekaboo brings Lurch's window back first; Lurch's own keys can't."""
+        self.mac.during["press"] = lambda: self.mac.owner_clicks_into(OTHER)
+        said = self.mac.act("type_text", {"text": "milk"})
+        self.assertEqual((self.text(), self.mac.board.words()), ("milk", "the owner's"))
+        self.assertEqual("Up to 4 letters may have landed in the owner's window" in said, self.text(OTHER) == "milk")
+
+    def test_a_password_field_gets_nothing(self):
+        self.mac.by_id(NOTE)["secret"] = True
+        self.assertIn("password field", self.refusal("type_text", text="abc"))
+        self.assertEqual((self.keys(), self.mac.board.number), ([], 1))
+
+    def test_with_no_text_field_the_keys_are_pressed(self):
+        """A calculator, or a page that takes single letters as commands: a paste would do something else there."""
+        with mock.patch.object(tv, "focused_field", return_value=None):
+            said = self.mac.act("type_text", {"text": "7*6"})
+        self.assertEqual((self.keys(), self.mac.board.number), ([*"7*6"], 1))
+        self.assertIn("letter by letter, because no text field that can be read has the keyboard", said)
+
+    def test_a_line_break_at_the_end_is_a_return(self):
+        self.mac.act("type_text", {"text": "milk\n"})
+        self.assertEqual((self.text(), self.keys()), ("milk", ["cmd+v", "return"]))
+
+
 class TypingThatIsCutShort(Shared):
+    """Letter by letter, which is what is left when the owner's clipboard can't be kept."""
     LONG = "".join(f"line {n} of the list, " for n in range(24))       # 3 parts
+
+    def setUp(self):
+        super().setUp()
+        self.mac.board.closed = True
 
     def test_a_long_text_goes_on_where_the_owner_cut_in(self):
         self.mac._run(["see"])

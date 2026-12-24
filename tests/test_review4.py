@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
 import test_lurch as T  # noqa: E402
-from test_lurch import AIMED, Base, call, say  # noqa: E402
+from test_lurch import AIMED, Base, call, say, question  # noqa: E402
 
 SCRIPT = str(Path(tv.__file__).resolve())
 CSP = "Content-Security-Policy"
@@ -100,7 +100,7 @@ class TerminalTests(Gate):
             while b"[y/N]" not in seen and time.time() < end:
                 if select.select([proc.stdout], [], [], 0.5)[0]:
                     seen += os.read(proc.stdout.fileno(), 4096)
-            self.assertIn(b'Click "Send" in Notes? [y/N]', seen)
+            self.assertIn(b'Click "Send" in Notes?\nSafety setting: "Send a message or an email". [y/N]', seen)
             time.sleep(0.6)
             self.assertIsNone(proc.poll())                                # still waiting: the early y was thrown away
             log = home / "actions.log"
@@ -140,7 +140,7 @@ class AddressBarTests(Gate):
                              call("type_text", text="script:alert(1)"), say("ok")]
         self.engine.start("go")
         self.wait_done()
-        self.assertEqual([c["text"] for c in asked], [
+        self.assertEqual([question(c) for c in asked], [
             'Type "javascript:alert(1)" and press Return in Safari? In a browser\'s address bar, that can run code.',
             'Type "script:alert(1)" in Safari? In a browser\'s address bar, that can run code.'])
         self.assertTrue(all(c["word"] for c in asked))
@@ -188,7 +188,7 @@ class AfterGoTests(Gate):
         self.backend.app = "Safari"
         self.hub.answer(card["id"], "go")
         second = self.confirm(other_than=(card["id"],))                   # Delete is another step: it asks
-        self.assertEqual(second["text"], 'Click "Delete" in Notes?')
+        self.assertEqual(question(second), 'Click "Delete" in Notes?')
         self.hub.answer(second["id"], "cancel")
         self.wait_done()
         self.assertEqual([c[0] for c in self.backend.calls], ["open_app"])
@@ -207,7 +207,7 @@ class AfterGoTests(Gate):
         self.backend.app = "Safari"
         self.hub.answer(card["id"], "go")
         second = self.confirm(other_than=(card["id"],))                   # that Send is asked about afresh
-        self.assertEqual(second["text"], 'Click "Send" in Mail?')
+        self.assertEqual(question(second), 'Click "Send" in Mail?')
         self.hub.answer(second["id"], "cancel")
         self.wait_done()
         self.assertEqual([c[1].get("label") for c in self.backend.calls if c[0] == "click"], ["Next message"])
@@ -263,7 +263,7 @@ class WordTests(Gate):
         self.model.script = [call("see"), call("press", key="delete"), say("ok")]
         self.engine.start("go", via="handy")
         card = self.confirm()
-        self.assertEqual(card["text"], "Press Delete in Mail? That can delete something.")
+        self.assertEqual(question(card), "Press Delete in Mail? That can delete something.")
         self.assertTrue(card["word"])
         self.assertEqual(self.engine.start("yes", via="handy").get("needs_word"), card["id"])
         self.assertEqual(self.backend.calls, [])
@@ -276,7 +276,7 @@ class WordTests(Gate):
         self.model.script = [call("see"), call("hotkey", keys="cmd,delete"), call("press", key="down"), say("ok")]
         self.engine.start("go", via="handy")
         self.wait_done()
-        self.assertEqual([(c["text"], bool(c["word"])) for c in asked],
+        self.assertEqual([(question(c), bool(c["word"])) for c in asked],
                          [("Press cmd+delete in Terminal? That can delete something.", True),
                           ("Press Down in Terminal?", False)])
 
@@ -394,7 +394,7 @@ class CountTests(Gate):
         self.model.script = [call("see"), call("press", key="delete", count=500), say("ok")]
         self.engine.start("go", via="handy")
         self.wait_done()
-        self.assertEqual(asked[0]["text"], "Press Delete 20 times in Mail? That can delete something.")
+        self.assertEqual(question(asked[0]), "Press Delete 20 times in Mail? That can delete something.")
         self.assertEqual(self.backend.calls, [("press", {"key": "delete", "count": 20})])     # and never more than 20
         self.assertEqual(self.log_lines()[-1]["target"], "delete x20 in Mail")
 
@@ -435,6 +435,12 @@ class RunnerAppTests(Gate):
         for name in ("Script Editor", "Automator", "Shortcuts", "kitty", "Alacritty", "WezTerm", "Disk Utility"):
             self.assertEqual(self.decide("open_app", name=name), "ask", name)
             self.assertEqual(self.decide("type_text", front=name, focus="field", text="x"), "ask", name)
+
+    def test_opening_another_app_from_such_an_app_does_not_ask(self):
+        # 2026-12-24: "Open Notes?" waited for a Go because a terminal was in front. Opening Notes types nothing there.
+        for front in ("Terminal", "System Settings", "Script Editor", None):
+            self.assertEqual(self.decide("open_app", front=front, name="Notes"), "allow", front)
+            self.assertEqual(self.decide("open_app", front=front, name="Terminal"), "ask", front)
 
     def test_the_launcher_asks(self):
         for keys in ("cmd,space", "alt,space", "ctrl,space", "cmd,alt,space"):
@@ -555,10 +561,11 @@ class ShownTextTests(Gate):
         self.model.script = [call("see"), call("type_text", text=long, press_return=True), say("ok")]
         self.engine.start("go", via="handy")
         card = self.confirm()
-        self.assertTrue(card["text"].endswith(' ..." and press Return in Messages? That can send it.'))
-        self.assertNotIn("wire the money", card["text"])
+        self.assertTrue(question(card).endswith(' ..." and press Return in Messages? That can send it.'))
+        self.assertNotIn("wire the money", question(card))
         self.assertIn("And wire the money today.", card["more"])          # behind Show more, in full
-        self.assertEqual(self.backend.notified, ["Waiting for your Go to type in Messages."])   # never the text itself
+        self.assertEqual(self.backend.notified, ["Waiting for your Go to type in Messages.\n"
+                                                  'Safety setting: "Send a message or an email".'])      # never the text itself
         self.hub.answer(card["id"], "cancel")
         self.wait_done()
 
@@ -567,7 +574,7 @@ class ShownTextTests(Gate):
         self.backend.app = "Safari"                                       # a page with a password field
         self.engine.start("type hunter2", via="handy")
         card = self.confirm()
-        self.assertEqual(card["text"], "Type 7 characters in Safari? This window has a password field.")
+        self.assertEqual(question(card), "Type 7 characters in Safari? This window has a password field.")
         self.assertIsNone(card["more"])
         self.assertNotIn("hunter2", json.dumps(self.backend.notified))
         self.hub.answer(card["id"], "go")

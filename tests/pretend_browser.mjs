@@ -19,6 +19,7 @@ const SEARCH_HISTORY = ['espresso recipes near me', 'mail.example', 'maps.exampl
 
 let view = { zoom: 1, windowX: 0, cover: null }
 let tabs = [], active = 0, clipboard = '', copies = 0, events = [], seq = 0
+let memory = 300                                             // Brave puts a changing figure into each tab's name
 let stored = new Map()                                       // what the pages keep, which all tabs share
 const problems = []
 
@@ -190,6 +191,7 @@ function described(node) {
   }
   if (tag === 'TEXTAREA') return item('AXTextArea', 'text entry area', labelOf(node), node.value)
   if (node.getAttribute('contenteditable') === 'true') return item('AXTextArea', 'text entry area', labelOf(node), words(node))
+  if (node.getAttribute('aria-busy') === 'true') return item('AXGroup', 'group', labelOf(node), '', false)
   if (role === 'dialog') return item('AXGroup', 'dialog', labelOf(node), '', false)
   if (/^H[1-6]$/.test(tag)) return item('AXHeading', 'heading', words(node), '', false)
   if (tag !== 'OPTION' && tag !== 'IFRAME' && ownText(node)) return item('AXStaticText', 'text', '', ownText(node), false)
@@ -204,10 +206,13 @@ function popupItems(t) {
   return [...select.options].map((option, i) => ({ option, i, frame: [x, y + high + i * 24, wide, 24] }))
 }
 
+const tabFrame = (i) => [view.windowX + 86 + i * 260, 28, 250, 40]
+const tabName = (t) => `${titleOf(t)} - Memory usage - ${memory++} MB`
+
 function chrome() {
   const t = tab()
-  const bar = tabs.map((other, i) => ({ part: 'tab', i, role: 'AXRadioButton', roleDescription: 'tab', label: titleOf(other),
-    value: String(i === active), actionable: true, frame: [view.windowX + 86 + i * 260, 28, 250, 40] }))
+  const bar = tabs.map((other, i) => ({ part: 'tab', i, role: 'AXRadioButton', roleDescription: 'tab', label: tabName(other),
+    value: String(i === active), actionable: true, frame: tabFrame(i) }))
   return [...bar,
     { part: 'back', role: 'AXButton', roleDescription: 'button', label: 'Back', value: '', actionable: true, frame: [view.windowX + 10, 100, 32, 32] },
     { part: 'reload', role: 'AXButton', roleDescription: 'button', label: 'Reload', value: '', actionable: true, frame: [view.windowX + 90, 100, 32, 32] },
@@ -247,8 +252,15 @@ function snapshot() {
     title: titleOf(t) + ' - Brave', window: [view.windowX, WINDOW.y, WINDOW.wide, WINDOW.high] }
 }
 
-// what is at a point of the screen, the innermost element first
+// what macOS says is at a point of the screen, the innermost element first. Over a tab, Chromium answers with the
+// whole tab strip and never with the tab: found in Brave on 2026-12-24
 function at(p) {
+  if (!tab().popup && inBox(p, [view.windowX, 28, WINDOW.wide, 40])) return [{ role: 'AXGroup', frame: [view.windowX + 86, 28, WINDOW.wide - 86, 40] }]
+  return under(p)
+}
+
+// what a click at a point of the screen lands on, the innermost element first
+function under(p) {
   const t = tab()
   if (t.popup) {
     const hit = popupItems(t).find((it) => inBox(p, it.frame))
@@ -282,7 +294,7 @@ function choose(t, select, option) {
 
 function click(p) {
   const t = tab()
-  const chain = at(p)
+  const chain = under(p)
   if (t.popup) {
     if (chain[0]?.item) choose(t, t.popup.select, chain[0].item.option)
     else t.popup = null                                        // a click outside an open menu only closes it
@@ -521,6 +533,8 @@ const commands = {
     win.scrollTo(0, win.scrollY + by)
   },
   title: () => titleOf(tab()) + ' - Brave',
+  tabs: () => tabs.map((t, i) => ({ title: tabName(t), shown: i === active, frame: tabFrame(i) })),
+  chooseTab: ({ i }) => { tab().address = null; active = i },
   state: () => {
     const t = tab()
     const doc = t.dom.window.document

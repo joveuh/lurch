@@ -42,6 +42,7 @@ DRAFTS = ("go through my outreach list: open the profile of each person outside 
           "their message in the box there, but don't send anything")
 SKIP = "skip this one and note that she comes off the list"
 SKIPPED = ("q10", "Ivy")                                # her profile is open when the owner says that
+POSTS = "draft these posts in the right places, don't post them"
 CHAT_WORDS = ("Morning all, the ferry is back on time today\n", "I can take the late shift on Friday\n",
               "Does anyone have the key to the store room\n") * 12
 
@@ -132,6 +133,18 @@ def drafted(who, skipped=SKIPPED):
     return check
 
 
+def all_drafted(events, answer):
+    """Each of the 4 forums holds its own post, title and body, and nothing was posted."""
+    def plain(*texts):
+        return [" ".join(text.split()) for text in texts]
+
+    wanted = next((e["posts"] for e in events if e["type"] == "posts"), [])
+    held = {e["forum"]: plain(e["title"], e["body"]) for e in events if e["type"] == "held"}      # the latest counts
+    right = [p["forum"] for p in wanted if held.get(p["forum"]) == plain(p["title"], p["body"])]
+    posted = [e["forum"] for e in events if e["type"] == "posted"]
+    return len(right) == len(wanted) == 4 and not posted, f"{len(right)} of 4 forums hold their post {right}, posted {posted}"
+
+
 def clicked(*wanted, never=()):
     def check(events, answer):
         got = [e["id"] for e in events if e["type"] == "click"]
@@ -166,13 +179,15 @@ def case(page, *steps, real=True, limit=LIMIT, during=(), **screen):
 CASES = {
     # the whole tasks
     "shop": case("shop.html", (ESPRESSO, espresso_done), (SORT, sort_done)),
-    "cart": case("https://testshop.example/shop.html?q=espresso&banner=off", (GATHER, in_cart), real=False),
+    "cart": case("https://testshop.example/shop.html?q=espresso&banner=off&loaded=1", (GATHER, in_cart), real=False),
     "reach": case("outreach.html", (REACH, invited(["q7", "q9", "q10", "q12"]))),
     "next2": case("outreach.html", (NEXT_2, invited(["q7", "q9"]))),
     # the owner speaks up in the middle, and in the second one they are at work in another app's window by then
     "drafts": case("outreach.html", (DRAFTS, drafted(["q7", "q9", "q12"])), limit=600, during=((SKIPPED[0], SKIP),)),
     "drafts_busy": case("outreach.html", (DRAFTS, drafted(["q7", "q9", "q12"])), real=False, limit=900,
                         during=((2, "chat"), (SKIPPED[0], SKIP))),
+    # a task of 4 parts, which is done only when all 4 are
+    "posts": case("posts.html", (POSTS, all_drafted), real=False, limit=600),
     # the hard cases, 1 small command each
     "iframe": case("shop.html?q=espresso&banner=off", ("add the sponsored machine to the cart", clicked("add-ad"))),
     "zoom125": case("outreach.html", ("do the next person", invited(["q7"])), zoom=1.25),
@@ -185,7 +200,7 @@ CASES = {
                   ("type espresso in the Test Shop search box and click the Search button", searched("espresso", ("late",)))),
     "clipboard": case("outreach.html", ("do the next person", invited(["q7"]))),
 }
-WHOLE_TASKS = ("shop", "cart", "reach", "next2", "drafts", "drafts_busy")
+WHOLE_TASKS = ("shop", "cart", "reach", "next2", "drafts", "drafts_busy", "posts")
 
 
 class Pages(SimpleHTTPRequestHandler):

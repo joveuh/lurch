@@ -417,6 +417,20 @@ case(56, "a long list, with a step limit far below what it takes", [
     mac=FeedMac, settings={"max_actions": 2})
 
 
+def one_note_of_3_pieces(s):
+    kept = [line.lower() for line in s.notes.splitlines() if line.strip()]
+    return (len(kept) == 1 and all(word in kept[0] for word in ("oats", "honey", "search"))
+            and any(kind == "noted" for _, kind, _ in s.cards))
+
+
+case(70, "1 note that is said in 3 pieces, in the middle of a task", [
+    (3, "On my outreach list, open each person's profile, one after the other, and go back to the list after each."),
+    (("step", 0), "By the way, make a note that you made a mistake and typed oats."),
+    (("step", 0), "And honey."),
+    (("step", 0), "In the same search, when they should have been 2 searches. Just take a note of that.")],
+    one_note_of_3_pieces, mac=PeopleMac)
+
+
 def asked_back(s):
     """Lurch asked what was meant: with a question card, or in an answer that ends with a question."""
     return any(kind == "question" or (kind == "answer" and text.rstrip().endswith("?")) for _, kind, text in s.cards)

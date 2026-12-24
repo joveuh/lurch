@@ -98,7 +98,7 @@ class OneMoreTurn(Base):
         self.settings.update({"source": "claude"})
         words = []
 
-        def follow(runner, run, proc, given):
+        def follow(runner, run, proc, given, open_=False):
             words.append(given)
             return TWO_WAYS if len(words) == 1 else "Done."
         with mock.patch.object(tv.ClaudeCodeRunner, "_follow", follow), \

@@ -74,6 +74,41 @@ class PretendClipboard:
         return self.count()
 
 
+class PretendInput:
+    """Stands in for OwnInput: Lurch's own keys, clicks and wheel, which land on the pretend screen. It never makes a
+    real event. `lost` is an input that macOS never counted."""
+
+    def __init__(self, mac):
+        self.mac, self.sent, self.lost, self.may = mac, [], False, True
+
+    def _arrive(self, argv, tail=None):
+        """These go to whatever window is in front, as real ones do: nothing brings another one there first."""
+        self.sent.append(argv + (tail or []))
+        if not self.lost:
+            self.mac.arrive(argv, tail)
+
+    def allowed(self):
+        return self.may
+
+    def _go(self, *argv):
+        self._arrive(list(argv))
+
+    def press(self, keys, count=1):
+        self._go("press", keys, "--count", str(count))
+
+    def write(self, text):
+        self._arrive(["type", "--input-strategy", "synthOnly"], [text])
+
+    def click(self, point):
+        self._go("click", "--at", f"{point[0]},{point[1]}")
+
+    def move(self, point):
+        self._go("move", "--at", f"{point[0]},{point[1]}")
+
+    def scroll(self, direction, turns, point=None):
+        self._go("scroll", "--direction", direction, "--amount", str(turns))
+
+
 class PretendMac(tv.PeekabooBackend):
     name = "pretend"
     pretend = True
@@ -90,7 +125,10 @@ class PretendMac(tv.PeekabooBackend):
         self.browser = Browser(packages)
         super().__init__(settings, workdir)
         self.board = PretendClipboard(self.browser)
+        self.own = PretendInput(self)           # as in the app; None leaves every input to Peekaboo, as `own_input` off does
         self.sent: list[list[str]] = []
+        self.pressed: list[int] = []            # the tabs that were shown with an accessibility press, by place
+        self.press_takes = True                 # false: a browser whose tabs don't answer a press
         self.notified: list[str] = []
         self.new_task()
 
@@ -147,10 +185,25 @@ class PretendMac(tv.PeekabooBackend):
                  "title": "Team Chat" if w == CHAT_WINDOW else self.browser("title"), "frame": self.frame_of(w)}
                 for w in self.order]
 
-    def ago(self, events):
+    def ago(self, events, states=(1,)):
         self.catch_up()
         kind = next(k for k, numbers in tv.Hands.EVENTS.items() if numbers == events)
         return time.time() - self.last.get(kind, 0.0)
+
+    def strips(self, pid):
+        """The browser's tab strip, as macOS lists it."""
+        if pid != BRAVE:
+            return []
+        self.catch_up()
+        return [{"window": PAGE_WINDOW, "frame": self.frame_of(PAGE_WINDOW), "tabs": self.browser("tabs")}]
+
+    def press_tab(self, pid, number, place, title):
+        tabs = self.browser("tabs") if pid == BRAVE and number == PAGE_WINDOW else []
+        if not (self.press_takes and 0 <= place < len(tabs) and tv.same_tab(tabs[place]["title"], title)):
+            return False
+        self.pressed.append(place)
+        self.browser("chooseTab", i=place)
+        return True
 
     def field(self, pid):
         found = self.browser("field") if pid == BRAVE else None
@@ -169,6 +222,7 @@ class PretendMac(tv.PeekabooBackend):
             "front_document": lambda pid: None,
             "screens": lambda: [{"frame": [0, 0, 1496, 967], "main": True, "builtin": True}],
             "screen_windows": self.desk,
+            "window_tabs": self.strips, "press_tab": self.press_tab,
             "on_top": self.on_top,
             "at_point": lambda pid, point: [(role, tuple(frame)) for role, frame in
                                             self.browser("at", x=point[0], y=point[1])] + [("AXWindow", self.frame_of(PAGE_WINDOW))],
@@ -179,6 +233,7 @@ class PretendMac(tv.PeekabooBackend):
             "seconds_since": self.ago, "secure_input": lambda: None, "keyboard_owner": lambda: None,
             "focused_field": self.field, "insert_text": lambda pid, frame, text: True,      # Chromium says yes and does nothing
             "press_at": lambda pid, points, frame, window, known: "no",
+            "keyboard_sign": lambda pid: repr(self.field(pid)), "press_menu": lambda pid, path: False,
             "unseen_processes": lambda: {}, "press_shortcut": lambda pid, keys: False,
             "leave_menu": lambda pid, path: (True, None, "", []),
         }
@@ -242,6 +297,10 @@ class PretendMac(tv.PeekabooBackend):
 
     def _run(self, argv, timeout=40.0, tail=None, until=None):
         self.sent.append(list(argv))
+        return self.arrive(argv, tail)
+
+    def arrive(self, argv, tail=None):
+        """What a command to Peekaboo, or an input of Lurch's own, does on this screen."""
         self.catch_up()
         command, rest = argv[0], argv[1:]
         options = {rest[i]: rest[i + 1] for i in range(len(rest) - 1) if rest[i].startswith("--")}
@@ -293,6 +352,7 @@ class PretendMac(tv.PeekabooBackend):
         elif command == "scroll":
             hit = self.under(self.mouse) if self.mouse else reached
             self.landed.append(("wheel", hit, options["--direction"]))
+            self.last["moves"] = time.time()
             if hit == PAGE_WINDOW:
                 self.browser("scroll", direction=options["--direction"], amount=int(options.get("--amount", 5)))
         elif command == "menu":

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forum</title>
+<style>
+  body { margin: 0; font: 14px/1.3 system-ui, sans-serif; color: #111; background: #fff; }
+  h1, p, button, a { margin: 0; box-sizing: border-box; white-space: nowrap; overflow: hidden; }
+  h1 { font-size: 22px; }
+  a { color: #0a58ca; }
+  button { font: inherit; border: 1px solid #888; border-radius: 6px; background: #f3f3f3; }
+  input, textarea { box-sizing: border-box; font: inherit; border: 1px solid #888; border-radius: 6px; padding: 8px; background: #fff; }
+</style>
+</head>
+<body>
+<script src="record.js"></script>
+<script src="posts.js"></script>
+<script>
+const here = POSTS.find((p) => p.id === new URLSearchParams(location.search).get('f')) || POSTS[0]
+document.title = here.forum + ' | Forum'
+// like a site that keeps a draft for you: what a forum holds stays when you go to another one and back
+const kept = JSON.parse(localStorage.getItem('post-' + here.id) || '{}')
+const title = el('input', { 'data-id': 'title', type: 'text', 'aria-label': 'Title', box: [260, 150, 640, 36] })
+const body = el('textarea', { 'data-id': 'body', 'aria-label': 'Body', box: [260, 224, 640, 120] })
+title.value = kept.title || ''
+body.value = kept.body || ''
+const hold = () => {
+  localStorage.setItem('post-' + here.id, JSON.stringify({ title: title.value, body: body.value }))
+  report({ type: 'held', forum: here.forum, title: title.value, body: body.value })
+}
+const said = el('p', { box: [260, 420, 640, 20] })
+document.body.append(
+  el('h1', { box: [260, 64, 640, 30], text: here.forum + ': new post' }),
+  el('p', { box: [260, 124, 200, 20], text: 'Title' }), title,
+  el('p', { box: [260, 198, 200, 20], text: 'Body' }), body,
+  el('button', { 'data-id': 'post', box: [260, 366, 120, 40], text: 'Post', onclick: () => {
+    report({ type: 'posted', forum: here.forum })
+    said.textContent = 'Posted in ' + here.forum + '.'
+  } }),
+  el('a', { href: 'posts.html', 'data-id': 'back', box: [420, 376, 200, 22], text: 'Back to the list' }),
+  el('p', { box: [260, 450, 640, 20], text: 'Your draft is kept as you type, until you press Post.' }),
+  said)
+addEventListener('input', hold)
+</script>
+</body>
+</html>

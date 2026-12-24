@@ -44,7 +44,9 @@ class StepRecordTests(Base):
         see, opened, missed, end = self.lines(run)
         self.assertEqual([see["tool"], opened["tool"], missed["tool"]], ["see", "open_app", "click"])
         self.assertEqual((opened["args"], missed["args"]), ({"name": "Safari"}, {"on": "Z9", "label": "Go"}))
-        self.assertEqual([opened["result"], missed["result"]], told[1:])
+        # the failed click shows the screen too, so the list that open_app showed is taken out of what the model keeps
+        self.assertEqual(missed["result"], told[2])
+        self.assertTrue(opened["result"].startswith(told[1].removesuffix(" (an older screen list was removed)")))
         self.assertIn("B1  button  New Note", see["result"])
         self.assertEqual([see["error"], opened["error"], missed["error"]], [False, False, True])
         self.assertTrue(all(isinstance(line["seconds"], float) for line in (see, opened, missed)))

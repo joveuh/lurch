@@ -3,6 +3,8 @@ import type { VoiceApi, VoiceCard, VoiceState } from './voiceClient'
 
 const KIND_LABEL: Record<VoiceCard['kind'], string> = {
   answer: 'Answer',
+  noted: 'Note',
+  stopped: 'Stopped',
   question: 'Question',
   confirm: 'Needs your Go',
   error: 'Problem',
@@ -10,6 +12,8 @@ const KIND_LABEL: Record<VoiceCard['kind'], string> = {
 
 const KIND_STYLE: Record<VoiceCard['kind'], string> = {
   answer: 'border-line bg-white',
+  noted: 'border-line bg-white',
+  stopped: 'border-line bg-white',
   question: 'border-amber-400 bg-amber-50',
   confirm: 'border-amber-400 bg-amber-50',
   error: 'border-red-300 bg-bad-wash',

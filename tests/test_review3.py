@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
-from test_lurch import Base, call, say  # noqa: E402
+from test_lurch import Base, call, say, question  # noqa: E402
 
 
 class Gate(Base):
@@ -98,7 +98,9 @@ class AppNameTests(Gate):
         self.assertIn("The owner has already said yes to it.", results[1])
         # the model went back and sent the same step again: no second card for it, and it was done once
         self.assertEqual([c[0] for c in self.backend.calls], ["open_app", "click"])
-        self.assertEqual(second["text"], 'Click "Send" in Notes?')        # a third Send is a new step: it asks
+        self.assertEqual(question(second), 'Click "Send" in Notes?')        # a third Send is a new step: it asks
+        done, = [line for line in self.log_lines() if line["outcome"] == "done after your Go"]
+        self.assertEqual(done["safety"], card["setting"])                    # the line of a carried Go names the row too
         self.hub.answer(second["id"], "cancel")
         self.wait_done()
         self.assertEqual([c[0] for c in self.backend.calls], ["open_app", "click"])
@@ -113,7 +115,7 @@ class TypingTests(Gate):
         self.model.script = [call("see"), call("type_text", text="on my way\\n"), say("ok")]
         self.engine.start("go")
         self.wait_done()
-        self.assertEqual(asked[0]["text"], 'Type "on my way\\n" and press Return in Messages? That can send it.')
+        self.assertEqual(question(asked[0]), 'Type "on my way\\n" and press Return in Messages? That can send it.')
         self.assertEqual(self.backend.calls, [])
         self.assertEqual(self.decide("type_text", front="Messages", focus="field", text="hi\\r"), "ask")
         self.assertEqual(self.decide("type_text", front="Messages", focus="field", text="hi\nthere"), "ask")
@@ -141,7 +143,7 @@ class TypingTests(Gate):
                              call("press", key="tab"), call("press", key="return"), say("ok")]
         self.engine.start("go")
         self.wait_done()
-        self.assertEqual(asked[0]["text"], "Press Return in Safari? That can submit the form.")
+        self.assertEqual(question(asked[0]), "Press Return in Safari? That can submit the form.")
         self.assertEqual(tv.confirm_question("press", {"key": "space"}, "Notes", None,
                                              "can't tell what the keyboard is on"),
                          "Press Space in Notes? I can't tell what the keyboard is on.")
@@ -180,7 +182,7 @@ class TypingTests(Gate):
         self.model.script = [call("type_text", text="hello"), say("ok")]
         self.engine.start("go")
         self.wait_done()
-        self.assertEqual(asked[0]["text"], "Type 5 characters in Safari? This window has a password field.")
+        self.assertEqual(question(asked[0]), "Type 5 characters in Safari? This window has a password field.")
         self.assertEqual(len(self.backend.calls), 1)
         self.assertEqual(tv.confirm_question("type_text", {"text": "hello"}, "Notes", None,
                                              "I haven't looked at this window yet"),
@@ -207,7 +209,7 @@ class UnnamedTests(Gate):
         self.model.script = [call("see"), call("click", on="B1", label="Next"), say("ok")]
         self.engine.start("go", via="api")
         card = self.confirm()
-        self.assertEqual(card["text"], 'Click an unnamed button in Notes, which the model calls "Next"? '
+        self.assertEqual(question(card), 'Click an unnamed button in Notes, which the model calls "Next"? '
                                        "I can't read its name.")
         self.assertTrue(card["word"])
         self.assertEqual(self.engine.start("yes", via="handy").get("needs_word"), card["id"])
@@ -355,7 +357,7 @@ class StepAsideTests(Gate):
         self.engine.start("send it")
         card = self.confirm()
         self.wait_for(lambda: self.backend.app == "Safari", what="its page to come forward")
-        self.assertEqual(self.backend.notified, ['Click "Send" in Notes?'])
+        self.assertEqual(self.backend.notified, ['Click "Send" in Notes?\nSafety setting: "Send a message or an email".'])
         self.hub.answer(card["id"], "go")
         self.wait_done()
         self.assertEqual(self.log_lines()[-1]["target"], "Send in Notes")
@@ -477,7 +479,7 @@ class EndingTests(Gate):
         watcher.join()
         over = [s for s in states if s["run"] and not s["running"]]
         self.assertTrue(over)
-        self.assertTrue(all([c["text"] for c in s["cards"]] == ["All done."] for s in over))
+        self.assertTrue(all([question(c) for c in s["cards"]] == ["All done."] for s in over))
 
     def test_what_a_plain_type_command_typed_is_not_written_down(self):
         self.settings.update({"quick_commands": True})
@@ -506,7 +508,7 @@ class EndingTests(Gate):
         asked = self.auto_answer("cancel")
         self.engine.start("run email")
         self.wait_done()
-        self.assertEqual(asked[0]["text"], "Type 15 characters in Safari? This window has a password field.")
+        self.assertEqual(question(asked[0]), "Type 15 characters in Safari? This window has a password field.")
         self.assertEqual([c[0] for c in self.backend.calls], ["open_app"])
 
     def test_a_speech_to_text_command_that_cannot_start_is_said_plainly(self):

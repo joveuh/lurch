@@ -581,7 +581,7 @@ function renderFoot() {
   $("foot-stop").hidden = here || offline || !state.running;
 }
 
-const KIND = { answer: "Answer", question: "Question", confirm: "Needs your Go", error: "Problem" };
+const KIND = { answer: "Answer", noted: "Note", stopped: "Stopped", question: "Question", confirm: "Needs your Go", error: "Problem" };
 
 function renderCards() {
   const box = $("cards");

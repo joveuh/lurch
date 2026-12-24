@@ -77,6 +77,7 @@ final class BubbleController: NSObject, WKScriptMessageHandler, WKNavigationDele
         let height = CGFloat((body["height"] as? NSNumber)?.doubleValue ?? 0)
         panel.wantsKeys = (body["keys"] as? Bool) ?? false
         panel.aside = (body["aside"] as? Bool) ?? false
+        panel.hear(BubbleWish(page: body["place"] as? [String: Any] ?? [:]))
         panel.places = BubblePanel.Places(page: body)
         guard visible, width > 0, height > 0 else {
             panel.orderOut(nil)

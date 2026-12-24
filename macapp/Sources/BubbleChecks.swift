@@ -6,7 +6,69 @@ enum BubbleChecks {
     static func run(in home: URL, check: (Bool, String, String) -> Void) {
         NSApplication.shared.setActivationPolicy(.prohibited)       // no Dock icon while the self-test runs
         rules(check)
+        placing(check)
         window(in: home, check)
+    }
+
+    // -- where a running task has the bubble, on made-up screens
+
+    private static func placing(_ check: (Bool, String, String) -> Void) {
+        let main = BubblePosition.Screen(whole: NSRect(x: 0, y: 0, width: 1920, height: 1080),
+                                         usable: NSRect(x: 0, y: 0, width: 1920, height: 1050))
+        let right = BubblePosition.Screen(whole: NSRect(x: 1920, y: 0, width: 1920, height: 1080),
+                                          usable: NSRect(x: 1920, y: 0, width: 1920, height: 1050))
+        let home = NSRect(x: 780, y: 930, width: 360, height: 120)        // the top centre of the main screen
+        let far = NSRect(x: 2724, y: 918, width: 360, height: 120)        // a place on the right hand screen
+        var placing = BubblePlacing()
+        func hear(_ task: String, avoid: [Double] = [], window: [Double] = [], beside: Bool = false,
+                  from place: NSRect? = nil) -> NSRect {
+            var wish = BubbleWish()
+            (wish.task, wish.avoid, wish.window, wish.beside) = (task, avoid, window, beside)
+            placing.hear(wish)
+            return placing.frame(home: place ?? home, screens: [main, right], top: 1080)
+        }
+        // a spot as windows and clicks count it, from the top left of the main screen, as AppKit counts it
+        func spot(_ r: [Double]) -> NSRect { NSRect(x: r[0], y: 1080 - r[1] - r[3], width: r[2], height: r[3]) }
+
+        let free = hear("a")
+        check(free == home, "it stays at its owner's place while a task has no spot to act on", "\(free)")
+        let elsewhere = hear("a", avoid: [100, 600, 80, 30])
+        check(elsewhere == home, "and while it isn't over the spot", "\(elsewhere)")
+        let search: [Double] = [1040, 60, 90, 36]          // a search button under the bubble
+        let moved = hear("a", avoid: search)
+        check(!moved.intersects(spot(search)) && main.usable.contains(moved) && moved != home,
+              "it moves off the spot Lurch is about to act on, and stays on that screen", "\(moved)")
+        check(moved.minX == home.minX || moved.minY == home.minY, "by sliding to the nearest free edge", "\(moved)")
+        let kept = hear("a", avoid: [100, 600, 80, 30])
+        check(kept == moved, "it stays there for the next step, and doesn't jump back", "\(kept)")
+        let under: [Double] = [Double(moved.midX), Double(1080 - moved.midY), 20, 20]
+        let again = hear("a", avoid: under)
+        check(!again.intersects(spot(under)), "a next spot under it moves it once more", "\(again)")
+        let after = hear("", avoid: search)
+        check(after == home, "the task ends and it is back at its owner's place", "\(after)")
+        let filled = hear("b", avoid: [0, 0, 1920, 1080])
+        check(filled == home, "with no free place on the screen it stays where it is", "\(filled)")
+
+        let narrow: [Double] = [0, 30, 1400, 1050], wide: [Double] = [0, 30, 1920, 1050]
+        let waiting = hear("c", window: narrow, beside: true, from: far)
+        check(main.usable.contains(waiting) && !waiting.intersects(spot(narrow)) && waiting.minX == 1408,
+              "a card that waits shows on the screen Lurch works on, beside its window", "\(waiting)")
+        let answer = hear("", window: narrow, beside: true, from: far)
+        check(answer == waiting, "so does the task's answer", "\(answer)")
+        let full = hear("d", window: wide, beside: true, from: far)
+        check(main.usable.contains(full) && full.maxX == 1912 && full.minY == 8,
+              "a window with no room beside it gets the bubble in the bottom right corner of its screen", "\(full)")
+        let there = hear("e", window: [1920, 30, 700, 900], beside: true, from: far)
+        check(there == far, "the owner's place holds when it is on that screen and off the window", "\(there)")
+        _ = hear("f", window: wide, beside: true, from: far)
+        placing.dragged()
+        let dragged = hear("f", window: wide, beside: true, from: far)
+        check(dragged == far, "dragged while the card waits, it stays where the owner puts it", "\(dragged)")
+        let idle = hear("", window: narrow, from: far)
+        check(idle == far, "with nothing to show and no task it is at its owner's place", "\(idle)")
+        let told = BubbleWish(page: ["task": "a1", "avoid": [1, 2, 3, 4], "window": NSNull(), "beside": true])
+        check(told.task == "a1" && told.avoid == [1, 2, 3, 4] && told.window.isEmpty && told.beside
+              && BubbleWish(page: [:]) == BubbleWish(), "it reads what the page passes on", "\(told)")
     }
 
     // -- the rules for the frame, on made-up screens
@@ -117,6 +179,20 @@ enum BubbleChecks {
             panel.place(size)
             check(panel.frame == home, "and it comes back \(place)", "\(panel.frame), not \(home)")
         }
+        // a step is about to act on what the bubble lies over, on the screen this check runs on
+        let third = launch()
+        let before = third.frame
+        let under = NSRect(x: before.midX - 10, y: before.midY - 10, width: 20, height: 20)
+        var wish = BubbleWish()
+        wish.task = "a"
+        wish.avoid = [Double(under.minX), Double((NSScreen.screens.first?.frame.maxY ?? area.maxY) - under.maxY), 20, 20]
+        third.hear(wish)
+        third.place(size)
+        check(!third.frame.intersects(under), "its window moves off the spot a step is about to act on",
+              "\(third.frame), from \(before)")
+        third.hear(BubbleWish())
+        third.place(size)
+        check(third.frame == before, "and comes back when the task ends", "\(third.frame), not \(before)")
         drag(second, from: edge, by: 9000, 9000)
         check(area.contains(second.frame.insetBy(dx: 1, dy: 1)) || NSScreen.screens.count > 1,
               "it can't be dragged off the screen", "\(second.frame)")

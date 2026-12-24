@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
-from test_lurch import Base, FakeModelServer, call, say, tool_results  # noqa: E402
+from test_lurch import Base, FakeModelServer, call, say, tool_results, question  # noqa: E402
 
 SCRIPT = str(Path(tv.__file__).resolve())
 
@@ -53,19 +53,36 @@ class GateTests(Base):
         self.engine.start("go")
         self.wait_done()
         results = self.last_tool_results()
-        self.assertEqual(results[1], "There is no picture to find a spot in here, so click an element by its id.")
+        self.assertTrue(results[1].startswith("There is no picture to find a spot in here, so click an element by its id."),
+                        results[1])
         self.assertIn("click needs `on`", results[2])
         self.assertEqual(self.cards("confirm"), [])
         self.assertEqual(self.backend.calls, [])
         click = next(t for t in tv.TOOLS if t["name"] == "click")
         self.assertEqual(sorted(click["schema"]["properties"]), ["label", "on", "x", "y"])
 
-    def test_an_old_id_is_checked_against_a_fresh_look_before_it_is_clicked(self):
+    def test_an_old_id_whose_name_is_on_another_button_now_is_judged_as_that_button(self):
         self.settings.update({"auto_look": False})
         plain_act = self.backend.act
 
         def act(tool, args):               # the first click changes the screen: B3 is another button now
             self.backend.SCREENS = {"Notes": [("B3", "button", "Empty Trash"), ("B4", "button", "Delete")]}
+            return plain_act(tool, args)
+        self.backend.act = act
+        asked = self.auto_answer("cancel")
+        self.model.script = [call("see"), call("click", on="B1", label="New Note"),
+                             call("click", on="B3", label="Delete"), say("ok")]
+        self.engine.start("go")
+        self.wait_done()
+        self.assertEqual(question(asked[0]), 'Click "Delete" in Notes?')         # the card is for what would be pressed
+        self.assertEqual([c[0] for c in self.backend.calls], ["click"])
+
+    def test_an_old_id_is_checked_against_a_fresh_look_before_it_is_clicked(self):
+        self.settings.update({"auto_look": False})
+        plain_act = self.backend.act
+
+        def act(tool, args):               # the first click changes the screen: B3 is another button now
+            self.backend.SCREENS = {"Notes": [("B3", "button", "Empty Trash"), ("B4", "button", "Move")]}
             return plain_act(tool, args)
         self.backend.act = act
         self.model.script = [call("see"), call("click", on="B1", label="New Note"),
@@ -133,7 +150,7 @@ class GateTests(Base):
                              call("click", on=["B1"], label="x"), say("ok")]
         self.engine.start("go")
         self.wait_done()
-        self.assertEqual(asked[0]["text"], 'Type "hi" and press Return in Messages? That can send it.')
+        self.assertEqual(question(asked[0]), 'Type "hi" and press Return in Messages? That can send it.')
         results = self.last_tool_results()
         self.assertEqual(results[2], "`press_return` must be true or false.")
         self.assertEqual(results[3], "`on` must be text.")
@@ -158,7 +175,7 @@ class GateTests(Base):
                              call("see"), call("wait", seconds=0), call("see"), say("never")]
         self.engine.start("look a lot")
         self.wait_done()
-        self.assertEqual(asked[0]["text"], "It has looked at the screen 3 times on this command. The last step showed nothing new. Go on?")
+        self.assertEqual(question(asked[0]), "It has looked at the screen 3 times on this command. The last step showed nothing new. Go on?")
         self.assertEqual(self.hub.state()["run"]["state"], "stopped")
 
     def test_the_time_cap_asks_even_before_a_look(self):
@@ -170,7 +187,7 @@ class GateTests(Base):
         self.model.script = [slow, say("ok")]
         self.engine.start("go")
         self.wait_done()
-        self.assertEqual(asked[0]["text"], "This command has run over 5 minutes. Go on?")
+        self.assertEqual(question(asked[0]), "This command has run over 5 minutes. Go on?")
 
     def test_settings_that_run_programs_cannot_be_changed_over_http(self):
         status, body, _ = self.http("POST", "/voice/settings", {
@@ -258,7 +275,7 @@ class GateTests(Base):
         self.engine.start("send")
         self.wait_for(lambda: self.cards("confirm"), what="a confirm card")
         self.engine.stop()
-        self.assertEqual(self.cards(), [])                                # no waiting, not even a moment
+        self.assertEqual([c["kind"] for c in self.cards()], ["stopped"])                                # no waiting, not even a moment
         self.assertFalse(self.hub.state()["running"])
         time.sleep(0.3)
         self.assertEqual(self.backend.calls, [])
@@ -340,7 +357,7 @@ class SecretsAndFormsTests(Base):
         self.model.script = [call("see"), call("type_text", text="hello"), say("ok")]
         self.engine.start("type hello")
         self.wait_done()
-        self.assertEqual(asked[0]["text"], "Type 5 characters in Safari? This window has a password field.")
+        self.assertEqual(question(asked[0]), "Type 5 characters in Safari? This window has a password field.")
 
     def test_typing_into_a_named_plain_field_on_that_page_goes_ahead(self):
         self.model.script = [call("see"), call("click", on="T2", label="Email"),
@@ -358,7 +375,7 @@ class SecretsAndFormsTests(Base):
                              call("press", key="return"), say("ok")]
         self.engine.start("go to example.com and sign up")
         self.wait_done()
-        self.assertEqual([c["text"] for c in asked], ["Press Return in Safari? That can submit the form."])
+        self.assertEqual([question(c) for c in asked], ["Press Return in Safari? That can submit the form."])
         self.assertEqual([c[0] for c in self.backend.calls], ["click", "type_text", "click", "type_text"])
 
     def test_return_after_the_address_bar_shortcut_goes_ahead(self):
@@ -399,8 +416,9 @@ class SecretsAndFormsTests(Base):
         self.model.script = [call("see"), switch_then_type, say("ok")]
         self.engine.start("type hello")
         self.wait_done()
-        self.assertEqual(self.last_tool_results()[1],
-                         "The front app is now Mail, not Notes, so nothing was done. Call see, then go on.")
+        said = self.last_tool_results()[1]
+        self.assertTrue(said.startswith("The front app is now Mail, not Notes, so nothing was done. Go on. The screen as it "
+                                        "is now is below, so don't call see.\n\nThe screen now:\nFrontmost app: Mail"), said)
         self.assertEqual(self.backend.calls, [])
 
 
@@ -450,7 +468,7 @@ class LocalModelTests(Base):
         self.model.script = [text_call("see"), text_call("click", on="B2", label="Send"), say("ok")]
         self.engine.start("send it")
         card = self.wait_for(lambda: (self.cards("confirm") or [None])[0], what="a confirm card")
-        self.assertEqual(card["text"], 'Click "Send" in Notes?')
+        self.assertEqual(question(card), 'Click "Send" in Notes?')
         self.hub.answer(card["id"], "cancel")
         self.wait_done()
         self.assertEqual(self.backend.calls, [])
@@ -479,7 +497,7 @@ class LocalModelTests(Base):
         self.model.script = [say(""), say(""), say("")]
         self.engine.start("say something")
         self.wait_done()
-        self.assertEqual([c["text"] for c in self.cards()], ["The local model stopped without an answer."])
+        self.assertEqual([question(c) for c in self.cards()], ["The local model stopped without an answer."])
 
     def test_gemmas_own_call_form_is_read_with_or_without_its_opening_marker(self):
         q = '<|"|>'                                # Gemma 4 puts this on both sides of every string
@@ -517,14 +535,14 @@ class LocalModelTests(Base):
         self.engine.start("make a note")
         self.wait_done()
         self.assertEqual([c[0] for c in self.backend.calls], ["click"])
-        self.assertEqual([c["text"] for c in self.cards()], ["Made the note."])
+        self.assertEqual([question(c) for c in self.cards()], ["Made the note."])
         self.assertEqual(self.run_lines()[-1]["text_calls"], 2)
 
     def test_a_tool_call_nobody_can_read_is_sent_back_and_never_shown_as_the_answer(self):
         self.model.script = [say("call:launch{name:Chrome}<tool_call|>"), say("There you go.")]
         self.engine.start("say something")
         self.wait_done()
-        self.assertEqual([c["text"] for c in self.cards()], ["There you go."])
+        self.assertEqual([question(c) for c in self.cards()], ["There you go."])
         last = self.model.requests[1]["messages"]
         self.assertIn("looked like a tool call, but it couldn't be read", last[-1]["content"])
         self.assertFalse(any(m["role"] == "assistant" for m in last))      # the unreadable reply is not kept
@@ -534,7 +552,7 @@ class LocalModelTests(Base):
         self.model.script = [say("<tool_call>{broken"), say("call:see{<tool_call|>"), say("[TOOL_CALLS] nope")]
         self.engine.start("say something")
         self.wait_done()
-        self.assertEqual([c["text"] for c in self.cards()],
+        self.assertEqual([question(c) for c in self.cards()],
                          ["The local model kept sending tool calls I couldn't read. A stronger model may manage "
                           "this command."])
         self.assertEqual(len(self.model.requests), 3)
@@ -646,7 +664,7 @@ class LocalModelTests(Base):
         worker.join(timeout=3.0)
         self.assertFalse(worker.is_alive())                               # it didn't sit out the 8 seconds
         self.assertLess(time.time() - began, 3.0)
-        self.assertEqual(self.cards(), [])
+        self.assertEqual([c["kind"] for c in self.cards()], ["stopped"])
 
     def test_a_model_server_that_is_off_is_named(self):
         self.settings.update({"omlx_url": "http://127.0.0.1:9"})
@@ -815,7 +833,7 @@ class SpokenRepliesTests(Base):
         self.waiting()
         self.assertEqual(self.engine.start("Stop!", via="mic"), {"stopped": True})
         self.assertEqual(self.hub.state()["run"]["state"], "stopped")
-        self.assertEqual(self.cards(), [])
+        self.assertEqual([c["kind"] for c in self.cards()], ["stopped"])
         self.assertEqual(self.engine.start("stop", via="mic"), {"stopped": False})   # nothing left to stop
         self.assertEqual(self.hub.state()["run"]["state"], "stopped")                # and no new run was made
 
@@ -932,7 +950,7 @@ class QuickCommandTests(Base):
         self.assertEqual(self.backend.calls, [("click", {"on": "B1", "label": "New Note"})])
         self.engine.start("click send")
         card = self.wait_for(lambda: (self.cards("confirm") or [None])[0], what="a confirm card")
-        self.assertEqual(card["text"], 'Click "Send" in Notes?')          # your own words don't skip the Go
+        self.assertEqual(question(card), 'Click "Send" in Notes?')          # your own words don't skip the Go
         self.hub.answer(card["id"], "cancel")
         self.wait_done()
         self.assertEqual(len(self.backend.calls), 1)
@@ -972,14 +990,14 @@ class QuickCommandTests(Base):
         asked = self.auto_answer("cancel")
         self.engine.start("type hunter2")
         self.wait_done()
-        self.assertEqual(asked[0]["text"], "Type 7 characters in Safari? This window has a password field.")
+        self.assertEqual(question(asked[0]), "Type 7 characters in Safari? This window has a password field.")
         self.assertNotIn("hunter2", json.dumps(self.hub.state()))          # not on a card, not in the status line
         self.assertEqual(self.backend.calls, [])
         self.backend.app = "Messages"
         self.engine.start("type on my way and press enter")
         self.wait_done()
         # your own "type ..." command isn't put on the card: you know what you said, and others needn't see it
-        self.assertEqual(asked[1]["text"], "Type 9 characters and press Return in Messages? That can send it.")
+        self.assertEqual(question(asked[1]), "Type 9 characters and press Return in Messages? That can send it.")
 
     def test_quick_commands_can_be_switched_off(self):
         self.settings.update({"quick_commands": False})
@@ -1218,7 +1236,7 @@ class OutsideAgentTests(Base):
             self.rpc(self.HELLO, self.tool(1, "see"), self.tool(2, "click", on="B2", label="Send"))))
         worker.start()
         card = self.wait_for(lambda: (self.cards("confirm") or [None])[0], what="a confirm card")
-        self.assertEqual(card["text"], 'Click "Send" in Notes?')
+        self.assertEqual(question(card), 'Click "Send" in Notes?')
         self.assertEqual(self.hub.state()["status"], "Waiting for your Go")
         self.hub.answer(card["id"], "cancel")
         worker.join(timeout=10)

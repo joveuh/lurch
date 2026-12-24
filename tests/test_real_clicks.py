@@ -143,6 +143,15 @@ class Clicks(Screen):
         self.assertEqual(self.mac.sent, [])
         self.assertEqual(self.mac.ways, [True, False] * 2)      # the bubble came back each time
 
+    def test_a_window_of_a_program_that_is_in_no_list_of_apps_is_named_all_the_same(self):
+        self.mac.screen.insert(0, window(999, [90, 190, 300, 200]))
+        for app, program, name in (("/System/Library/CoreServices/Notification Center.app", "", "Notification Center"),
+                                   (None, "/usr/libexec/screencaptureui", "screencaptureui"),
+                                   (None, "", "another app")):
+            with mock.patch.object(tv, "bundle_of", return_value=app), \
+                    mock.patch.object(tv, "program_of", return_value=program):
+                self.assertIn(f"A window of {name} lies over that spot", self.refusal("click", on="b1"), name)
+
     def test_the_bubble_steps_aside_for_the_click_and_comes_back(self):
         self.mac.screen.insert(0, window(BUBBLE, [90, 190, 300, 200]))
         self.mac.act("click", {"on": "b1"})

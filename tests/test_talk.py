@@ -316,7 +316,8 @@ class Screens(Base):
         self.tool("see")
         self.backend.displays = [dict(MAIN)]
         result = self.tool("click", on="B1", label="New Note")
-        self.assertEqual(result["text"], "The screens changed, so nothing was clicked. Call see.")
+        self.assertTrue(result["text"].startswith("The screens changed, so nothing was clicked. The screen as it is now is "
+                                                  "below"), result["text"])
         self.assertEqual(self.backend.calls, [])
 
     def test_28_with_1_screen_nothing_about_screens_is_read(self):

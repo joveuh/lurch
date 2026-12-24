@@ -133,6 +133,11 @@ def call(tool_, **args):
                             "function": {"name": tool_, "arguments": json.dumps(args)}}]}
 
 
+def question(card):
+    """A card's words without the last line, which names the Safety row. tests/test_cards.py is about that line."""
+    return card["text"].removesuffix("\n" + card["setting"]) if card.get("setting") else card["text"]
+
+
 def say(text):
     return {"role": "assistant", "content": text}
 
@@ -406,7 +411,7 @@ class LocalLoopTests(Base):
         self.wait_done()
         self.assertEqual([c[0] for c in self.backend.calls], ["open_app", "click", "type_text"])
         cards = self.cards()
-        self.assertEqual([(c["kind"], c["text"]) for c in cards], [("answer", "I made a note that says hello.")])
+        self.assertEqual([(c["kind"], question(c)) for c in cards], [("answer", "I made a note that says hello.")])
         self.assertEqual(self.hub.state()["status"], "")                 # the status line clears at the end
         log = self.log_lines()
         self.assertEqual([(l["tool"], l["outcome"]) for l in log],
@@ -431,7 +436,7 @@ class LocalLoopTests(Base):
         with mock.patch.object(self.hub, "set_status", told):
             self.engine.start("scroll down three times")
             self.wait_done()
-        self.assertIn("Scrolling down in Notes", [status for status, _ in seen])
+        self.assertIn("Scrolling down", [status for status, _ in seen])
         self.assertLessEqual(max(cards for _, cards in seen), 1)
         self.assertEqual(len(self.cards()), 1)
 
@@ -439,7 +444,7 @@ class LocalLoopTests(Base):
         self.model.script = [call("see"), call("click", on="B2", label="Send"), say("Sent it.")]
         self.engine.start("send the note")
         card = self.wait_for(lambda: (self.cards("confirm") or [None])[0], what="a confirm card")
-        self.assertEqual(card["text"], 'Click "Send" in Notes?')
+        self.assertEqual(question(card), 'Click "Send" in Notes?')
         self.assertEqual([b["id"] for b in card["buttons"]], ["go", "cancel"])
         self.assertEqual(self.backend.calls, [])                          # nothing pressed while it waits
         self.assertEqual(self.hub.state()["status"], "Waiting for your Go")
@@ -474,7 +479,7 @@ class LocalLoopTests(Base):
                              call("click", on="B2", label="Send"), say("ok")]
         self.engine.start("go on")
         card = self.wait_for(lambda: (self.cards("confirm") or [None])[0], what="a confirm card")
-        self.assertEqual(card["text"], 'Click "Send" in Notes?')          # the real name, not the model's
+        self.assertEqual(question(card), 'Click "Send" in Notes?')          # the real name, not the model's
         self.assertIn('B2 is "Send", not "Next"', self.last_tool_results()[1])
         self.assertEqual(self.backend.calls, [])
         self.hub.answer(card["id"], "cancel")
@@ -491,7 +496,7 @@ class LocalLoopTests(Base):
         self.wait_done()
         self.assertLess(time.time() - began, 3.0)
         self.assertEqual(self.hub.state()["run"]["state"], "stopped")
-        self.assertEqual(self.cards(), [])
+        self.assertEqual([c["kind"] for c in self.cards()], ["stopped"])
         done = len(self.backend.calls)
         time.sleep(0.5)
         self.assertEqual(len(self.backend.calls), done)                   # nothing more happens after Stop
@@ -503,19 +508,19 @@ class LocalLoopTests(Base):
         self.engine.stop()
         self.wait_done()
         self.assertEqual(self.backend.calls, [])
-        self.assertEqual(self.cards(), [])
+        self.assertEqual([c["kind"] for c in self.cards()], ["stopped"])
 
     def test_the_action_cap_asks_whether_to_go_on(self):
         self.settings.update({"max_actions": 2})
         self.model.script = [call("see")] + [call("scroll", direction="down")] * 5 + [say("Done scrolling.")]
         self.engine.start("scroll a lot")
         card = self.wait_for(lambda: (self.cards("confirm") or [None])[0], what="the cap question")
-        self.assertEqual(card["text"], "2 actions so far on this command. The last 2 steps showed nothing new. Go on?")
+        self.assertEqual(question(card), "2 actions so far on this command. The last 2 steps showed nothing new. Go on?")
         self.assertEqual(len(self.backend.calls), 2)
         self.hub.answer(card["id"], "go")
         card = self.wait_for(lambda: next((c for c in self.cards("confirm") if c["id"] != card["id"]), None),
                              what="the second cap question")
-        self.assertEqual(card["text"], "4 actions so far on this command. The last 2 steps showed nothing new. Go on?")
+        self.assertEqual(question(card), "4 actions so far on this command. The last 2 steps showed nothing new. Go on?")
         self.hub.answer(card["id"], "cancel")
         self.wait_done()
         self.assertEqual(len(self.backend.calls), 4)
@@ -525,13 +530,13 @@ class LocalLoopTests(Base):
         self.model.script = [call("ask_user", question="Which note, work or home?"), say("Opened the home note.")]
         self.engine.start("open my note")
         card = self.wait_for(lambda: (self.cards("question") or [None])[0], what="a question card")
-        self.assertEqual(card["text"], "Which note, work or home?")
+        self.assertEqual(question(card), "Which note, work or home?")
         result = self.engine.start("the home one", via="page")           # routed as the answer, not a new run
         self.assertEqual(result["answered"], card["id"])
         self.wait_done()
         tool_msgs = [m for m in self.model.requests[-1]["messages"] if m["role"] == "tool"]
         self.assertEqual(tool_msgs[-1]["content"], "The owner answered: the home one")
-        self.assertEqual([c["text"] for c in self.cards()], ["Opened the home note."])
+        self.assertEqual([question(c) for c in self.cards()], ["Opened the home note."])
 
     def test_a_second_command_while_busy_is_refused(self):
         self.model.delay = 0.4
@@ -547,7 +552,7 @@ class LocalLoopTests(Base):
         self.engine.start("tell me a lot")
         self.wait_done()
         card = self.cards("answer")[0]
-        self.assertEqual(card["text"], long.strip())
+        self.assertEqual(question(card), long.strip())
         self.assertIsNone(card["more"])
 
     def test_errors_become_one_error_card(self):
@@ -812,7 +817,7 @@ class PeekabooTests(Base):
             call("scroll", direction="down", amount=6),
             call("menu_click", app="Notes", path="Format > Font > Show Fonts"), call("open_app", name="Safari"),
             say("All done.")]
-        self.engine.start("try every tool")
+        self.engine.start("try the tools")          # not "every tool": a task of parts gets 1 more turn
         self.wait_done()
         got = [a for a in self.argv() if a[0] != "see"]
         looks = [a for a in self.argv() if a[0] == "see"]
@@ -899,7 +904,7 @@ class PeekabooTests(Base):
         self.assertTrue(results[1].startswith("Done."))
         self.assertIn("(an older screen list was removed)", results[0])           # one full list at a time
         self.assertIn("B2  button  Send", results[1])
-        self.assertEqual(asked[0]["text"], 'Click "Send" in Notes?')              # ids from the new look are gated too
+        self.assertEqual(question(asked[0]), 'Click "Send" in Notes?')              # ids from the new look are gated too
 
     def test_a_newer_peekaboo_with_opaque_ids_and_snapshots(self):
         os.environ["FAKE_PEEKABOO_STYLE"] = "new"
@@ -922,14 +927,14 @@ class PeekabooTests(Base):
             ["press", "down", "--foreground", "--count", "3", *AIMED, "--json", "--no-remote"],
             ["press", "cmd+b", "--foreground", *AIMED, "--json", "--no-remote"],
             ["click", "--on", "elem_5", "--snapshot", "SNAP-7", "--json", "--no-remote"]])
-        self.assertEqual(len(self.argv()) - len(got), 6)                              # one look after each step
+        self.assertEqual(len(self.argv()) - len(got), 7)         # one look after each step, the refused one too
         results = self.last_tool_results()
-        self.assertIn("elem_3  text field  Subject = \"Hello\"", results[-2])
-        self.assertIn("elem_4  secure text field  Password = (hidden)", results[-2])  # a secret is never shown
+        self.assertIn("elem_3  text field  Subject = \"Hello\"", results[-1])
+        self.assertIn("elem_4  secure text field  Password = (hidden)", results[-1])  # a secret is never shown
         self.assertNotIn("abc", json.dumps(self.model.requests))
-        self.assertNotIn("ax.new", results[-2])                                      # not mistaken for an id
+        self.assertNotIn("ax.new", results[-1])                                      # not mistaken for an id
         self.assertNotIn("4411", results[-2])
-        self.assertEqual(results[-1], "The screen tool failed: Element went away")    # a failure told in JSON
+        self.assertTrue(results[-1].startswith("The screen tool failed: Element went away. "), results[-1])     # told in JSON
         self.assertEqual(asked, [])        # the keyboard was on the Subject field, so typing there is plain
 
     def test_the_look_says_what_the_keyboard_is_on(self):
@@ -1022,7 +1027,7 @@ class PeekabooTests(Base):
                 self.engine.start("can you see my screen")
                 self.wait_done()
             card = self.cards()[0]
-            self.assertEqual((card["kind"], card["text"]), ("error", self.SENTENCE))
+            self.assertEqual((card["kind"], question(card)), ("error", self.SENTENCE))
             self.assertEqual(len(self.model.requests), 1)                               # the model never tries again blind
             self.assertEqual(len([a for a in self.argv() if a[0] == "see" and "--help" not in a]), 1)
             self.assertEqual(self.run_lines()[-1]["outcome"], "error")
@@ -1052,7 +1057,7 @@ class PeekabooTests(Base):
         self.engine.backend.see = once
         self.engine.start("scroll down in the list")
         self.wait_done()
-        self.assertEqual([(c["kind"], c["text"]) for c in self.cards()], [("error", self.SENTENCE)])
+        self.assertEqual([(c["kind"], question(c)) for c in self.cards()], [("error", self.SENTENCE)])
 
     def test_an_outside_agent_is_told_and_its_turn_goes_on(self):
         self.failing(BLIND_LINES[2], Screen_Recording=False)
@@ -1136,7 +1141,7 @@ class PeekabooTests(Base):
         self.model.script = [call("see"), call("click", on="B2", label="Send"), say("ok")]
         self.engine.start("go")
         card = self.wait_for(lambda: (self.cards("confirm") or [None])[0], what="a confirm card")
-        self.assertEqual(card["text"], 'Click "Send" in Notes?')
+        self.assertEqual(question(card), 'Click "Send" in Notes?')
         self.hub.answer(card["id"], "cancel")
         self.wait_done()
         self.assertEqual([a[0] for a in self.argv()], ["see"])           # the click never reached Peekaboo
@@ -1175,7 +1180,9 @@ class PeekabooTests(Base):
         self.model.script = [call("see"), call("click", on="B9", label="Ghost"), say("That button isn't there.")]
         self.engine.start("click the ghost")
         self.wait_done()
-        self.assertEqual(self.last_tool_results()[1], "The screen tool failed: element not found")
+        said = self.last_tool_results()[1]
+        self.assertTrue(said.startswith("The screen tool failed: element not found. The screen as it is now is below"), said)
+        self.assertIn("The screen now:", said)
 
     def test_missing_peekaboo_is_said_plainly(self):
         self.settings.update({"peekaboo_bin": str(Path(self.tmp) / "nowhere")})
@@ -1240,6 +1247,7 @@ class PageAskingTests(Base):
             (bundle / "Contents" / "Frameworks" / helper).mkdir(parents=True, exist_ok=True)
         os.environ["FAKE_FRONT"] = f"{name}|{pid}|{bundle}"
         self.browser.forget_front()
+        self.browser._known.clear()        # this pretend macOS gives every app the same number, and the real one never does
 
     def waits(self):
         """Looks once, and returns how long the look waited for a page."""
@@ -1442,7 +1450,7 @@ class PageTests(Base):
         self.run_steps(call("click", on="e2", label="Send"), call("see"),
                        call("click", on="e3", label="Buy now"), call("see"),
                        call("click", on="e4", label="Delete"))
-        self.assertEqual([c["text"] for c in asked],
+        self.assertEqual([question(c) for c in asked],
                          [f'Click "{name}" in Brave Browser?' for name in ("Send", "Buy now", "Delete")])
         self.assertEqual([bool(c["word"]) for c in asked], [False, True, True])
         self.assertEqual(self.clicks(), [])
@@ -1450,7 +1458,7 @@ class PageTests(Base):
     def test_a_button_named_only_by_its_kind_has_no_name_to_read(self):
         asked = self.auto_answer("cancel")
         self.run_steps(call("click", on="e5", label="button"), via="api")
-        self.assertEqual([c["text"] for c in asked],
+        self.assertEqual([question(c) for c in asked],
                          ['Click an unnamed button in Brave Browser, which the model calls "button"? '
                           "I can't read its name."])
         self.assertEqual(self.clicks(), [])
@@ -1459,7 +1467,7 @@ class PageTests(Base):
         asked = self.auto_answer("cancel")
         self.run_steps(call("type_text", text="hunter"))
         self.assertNotIn("e6", self.last_tool_results()[0])           # it is below what the window shows
-        self.assertEqual([c["text"] for c in asked],
+        self.assertEqual([question(c) for c in asked],
                          ["Type 6 characters in Brave Browser? This window has a password field."])
 
 
@@ -1488,6 +1496,20 @@ class SpotClickTests(PageTests):
         super().setUp()
         (Path(self.tmp) / "page.json").write_text(json.dumps(SPOT_LOOK))
 
+    def test_a_spot_on_a_browser_tab_is_not_held_for_the_words_in_its_title(self):
+        title = "Submit to r/toys : posts"
+        look = json.loads(json.dumps(SPOT_LOOK))
+        look["data"]["ui_elements"] = [
+            {"id": "w", "role_description": "HTML content", "label": "Trip planner", "bounds": _at(0, 120, 1496, 848)},
+            {"id": "tab", "role_description": "tab", "label": title, "bounds": _at(80, 40, 240, 34)},
+            {"id": "title", "role_description": "text", "label": title, "bounds": _at(110, 48, 150, 18)}]
+        (Path(self.tmp) / "page.json").write_text(json.dumps(look))
+        asked = self.auto_answer("cancel")
+        self.run_steps(spot(150, 57), call("see"), spot(300, 57))     # on the title, and beside it on the same tab
+        clicks = [line for line in map(json.loads, self.calls_path.read_text().splitlines())
+                  if line[0] == "click" and "--help" not in line]
+        self.assertEqual((asked, len(clicks)), ([], 2))
+
     def test_a_pages_button_is_listed_and_pressed_like_any_other(self):
         asked = self.auto_answer("cancel")
         self.run_steps(call("click", x=1281, y=59))                   # the middle of "Account menu"
@@ -1502,7 +1524,7 @@ class SpotClickTests(PageTests):
     def test_send_buy_and_delete_on_a_page_still_ask(self):
         asked = self.auto_answer("cancel")
         self.run_steps(spot(955, 330, label="Cancel"))                 # on the word in front of Send
-        self.assertEqual([c["text"] for c in asked],
+        self.assertEqual([question(c) for c in asked],
                          ['Click "Send", 64% across and 32% down in Brave Browser?'])
         self.assertEqual(self.clicks(), [])
 
@@ -1517,7 +1539,7 @@ class SpotClickTests(PageTests):
         asked = self.auto_answer("cancel")
         for step in (spot(720, 720), spot(100, 900, label="Play"), spot(100, 100)):
             self.run_steps(step, via="api")
-        self.assertEqual([c["text"] for c in asked], [
+        self.assertEqual([question(c) for c in asked], [
             "Click a spot 48% across and 74% down in Brave Browser? I can't read the name of anything there.",
             'Click a spot 7% across and 93% down in Brave Browser, which the model calls "Play"? '
             "I can't read the name of anything there.",
@@ -1840,10 +1862,10 @@ class HandyTests(Base):
 # --------------------------------------------------------------------------- mcp
 
 class McpTests(Base):
-    def rpc(self, *messages):
+    def rpc(self, *messages, **more):
         stdin = io.StringIO("".join(json.dumps(m) + "\n" for m in messages))
         stdout = io.StringIO()
-        tv.mcp_main(self.engine.base_url, self.run_id, stdin=stdin, stdout=stdout)
+        tv.mcp_main(self.engine.base_url, self.run_id, stdin=stdin, stdout=stdout, **more)
         return [json.loads(line) for line in stdout.getvalue().splitlines()]
 
     def setUp(self):
@@ -1862,6 +1884,8 @@ class McpTests(Base):
         self.assertEqual(len(out), 4)                                     # the notification gets no answer
         self.assertEqual(out[0]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual({t["name"] for t in out[1]["result"]["tools"]}, tv.TOOL_NAMES)
+        listed = self.rpc({"jsonrpc": "2.0", "id": 5, "method": "tools/list"}, rows=True)[0]["result"]["tools"]
+        self.assertEqual({t["name"] for t in listed}, tv.TOOL_NAMES | {"steps"})
         self.assertEqual(out[1]["result"]["tools"][0]["inputSchema"]["type"], "object")
         self.assertEqual(out[2]["result"], {})
         self.assertEqual(out[3]["error"]["code"], -32601)
@@ -1881,7 +1905,7 @@ class McpTests(Base):
              "params": {"name": "click", "arguments": {"on": "B2", "label": "Send"}}})))
         worker.start()
         card = self.wait_for(lambda: (self.cards("confirm") or [None])[0], what="a confirm card")
-        self.assertEqual(card["text"], 'Click "Send" in Notes?')
+        self.assertEqual(question(card), 'Click "Send" in Notes?')
         self.hub.answer(card["id"], "cancel")
         worker.join(timeout=10)
         self.assertIn("The owner said no", answers[0]["result"]["content"][0]["text"])
@@ -1907,7 +1931,7 @@ FAKE_CLAUDE = textwrap.dedent('''\
     if "--input-format" in args and os.environ.get("FAKE_CLAUDE_AHEAD") == "dies":
         sys.stdin.readline()
         sys.exit(1)
-    prompt = sys.stdin.read()
+    prompt = sys.stdin.readline() if "--input-format" in args else sys.stdin.read()
     if "--input-format" in args:
         if not prompt.strip():
             sys.exit(0)
@@ -1966,7 +1990,7 @@ class ClaudeRunnerTests(Base):
     def test_the_final_answer_becomes_the_only_card(self):
         self.engine.start("open Notes and type hello", via="page")
         self.wait_done()
-        self.assertEqual([(c["kind"], c["text"]) for c in self.cards()],
+        self.assertEqual([(c["kind"], question(c)) for c in self.cards()],
                          [("answer", "Opened Notes and typed hello.")])   # "Working on it" never shows
         seen = json.loads(self.seen_path.read_text())
         self.assertEqual(seen["prompt"], "open Notes and type hello")
@@ -1999,8 +2023,8 @@ class ClaudeRunnerTests(Base):
         self.engine.start("open Notes")
         self.wait_done()
         card = self.cards("error")[0]
-        self.assertTrue(card["text"].startswith("You've hit your weekly limit"))
-        self.assertTrue(card["text"].endswith("You can switch to a local model in Settings."))
+        self.assertTrue(question(card).startswith("You've hit your weekly limit"))
+        self.assertTrue(question(card).endswith("You can switch to a local model in Settings."))
 
     def test_the_record_tells_a_busy_service_from_long_thinking(self):
         self.engine.start("open Notes")
@@ -2027,7 +2051,7 @@ class ClaudeRunnerTests(Base):
         self.wait_done()
         self.wait_for(lambda: proc.poll() is not None, timeout=5.0, what="claude to be killed")
         self.assertLess(time.time() - began, 5.0)
-        self.assertEqual(self.cards(), [])
+        self.assertEqual([c["kind"] for c in self.cards()], ["stopped"])
 
     def test_local_models_can_also_run_through_claude_code(self):
         self.settings.update({"source": "local", "local_runner": "claude-code",
@@ -2125,7 +2149,7 @@ class ClaudeRunnerTests(Base):
         self.wait_for(lambda: self.seen_path.exists(), what="claude to read the prompt")
         self.assertTrue(self.engine.stop())
         self.wait_for(lambda: waiting.proc.poll() is not None, timeout=5.0, what="claude to be killed")
-        self.assertEqual(self.cards(), [])
+        self.assertEqual([c["kind"] for c in self.cards()], ["stopped"])
 
     def test_a_local_model_starts_no_claude(self):
         self.settings.update({"source": "local"})

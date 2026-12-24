@@ -1,6 +1,6 @@
 // Talks to the app's server (lurch.py serve). No dependencies.
 
-export type CardKind = 'answer' | 'question' | 'confirm' | 'error'
+export type CardKind = 'answer' | 'noted' | 'stopped' | 'question' | 'confirm' | 'error'
 
 export interface VoiceCard {
   id: string

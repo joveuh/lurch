@@ -55,7 +55,7 @@ If your edit lets Lurch do more without asking, Lurch keeps the stricter setting
 | `always_ask_apps` | Apps where every step asks. Closing, minimizing or hiding System Settings is the 1 exception | System Settings, terminals and 4 more | File |
 | `blocked_apps` | Apps it never looks at or touches | 7 password managers | File |
 | `only_apps` | When it holds names, the only apps Lurch may look at or touch | empty | File |
-| `enter_sends_apps` | Apps where Return asks, because it sends | Messages, Mail, Slack and 9 more | File |
+| `enter_sends_apps` | Apps where Return asks, because it sends. In every other app that isn't a browser, Return also asks in a field whose name has the word prompt, message, reply, chat or comment | Messages, Mail, Slack and 11 more | File |
 | `enter_runs_apps` | Editors where Return asks, because it can run a command | 12 editors | File |
 | `browser_apps` | Browsers: a web address opens only in one of these, and Return asks there unless a search box has the cursor | 29 browsers | File |
 | `delete_asks_apps` | Apps where the Delete key asks | Mail, Photos, Finder and 5 more | File |
@@ -74,6 +74,8 @@ A list in the file replaces the whole built-in list. Copy the built-in one from 
 | `step_aside` | A command given in the settings window goes to the app behind it | on | Window |
 | `notify` | A macOS notification when a question waits for you | on | Window |
 | `auto_look` | Looks at the screen again after each step | on | File |
+| `own_input` | Lurch sends keys, letters, clicks and the wheel itself, which is quicker. Off, Peekaboo sends them all. A change counts from the next start | on | File |
+| `steps_in_a_row` | Claude can send 2 to 5 steps in 1 answer, such as click a field, type and press Return. Each step is still checked by itself. It is off because, with it on, a sample task with a badly placed label was done 48 times out of 64, and 52 with it off | off | File |
 | `keep_steps` | Keeps the steps and the answers of the newest 20 tasks in `~/.lurch/runs`. Off, the next task to end deletes them | on | File |
 | `peekaboo_bin`, `claude_bin`, `handy_bin`, `say_bin` | Where those programs are | their names | File |
 | `peekaboo_capture_engine` | How Peekaboo takes a picture. `auto` lets Peekaboo choose | empty | File |

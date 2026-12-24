@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
-from test_lurch import Base, FrontPeekaboo, call, say  # noqa: E402
+from test_lurch import Base, FrontPeekaboo, call, say, question  # noqa: E402
 
 
 class Close(Base):
@@ -93,7 +93,7 @@ class ModelTests(Close):
         self.model.script = [call("close_window", app="Terminal"), say("ok")]
         self.engine.start("tidy up")
         card = self.confirm()
-        self.assertEqual(card["text"], "Close the front Terminal window? That can end what is running in it.")
+        self.assertEqual(question(card), "Close the front Terminal window? That can end what is running in it.")
         self.assertEqual(self.backend.calls, [])
         self.hub.answer(card["id"], "cancel")
         self.wait_done()
@@ -112,7 +112,7 @@ class ModelTests(Close):
         self.model.script = [call("close_window", app="System Settings"), say("ok")]
         self.engine.start("tidy up")
         card = self.confirm()
-        self.assertEqual(card["text"], "Close the front System Settings window?")
+        self.assertEqual(question(card), "Close the front System Settings window?")
         self.hub.answer(card["id"], "go")
         self.wait_done()
         self.assertEqual(self.closed(), ["System Settings"])
@@ -123,7 +123,7 @@ class ModelTests(Close):
         self.model.script = [call("close_window", app="Terminal"), say("ok")]
         self.engine.start("tidy up")
         card = self.confirm()
-        self.assertEqual(card["text"], "Close the front Terminal window? That can end what is running in it.")
+        self.assertEqual(question(card), "Close the front Terminal window? That can end what is running in it.")
         self.hub.answer(card["id"], "cancel")
         self.wait_done()
 
@@ -149,8 +149,9 @@ class ModelTests(Close):
         self.run_with(call("close_window", app="Chrome"), call("close_window", app="Chat"), say("ok"))
         self.assertEqual(self.closed(), ["Google Chrome"])                            # and the records hold its full name
         self.assertEqual(self.log_lines()[-1]["target"], "Google Chrome")
-        self.assertEqual(self.last_tool_results()[1], "No open app is called Chat. These are open: "
-                         "Notes, Safari, System Settings, Claude, Brave Browser, Google Chrome, ChatGPT.")
+        self.assertTrue(self.last_tool_results()[1].startswith(
+            "No open app is called Chat. These are open: "
+            "Notes, Safari, System Settings, Claude, Brave Browser, Google Chrome, ChatGPT."))
 
     def test_a_name_that_fits_two_apps_is_not_guessed_at(self):
         self.backend.open.update({"Google Chrome": 1, "Google Drive": 1})
@@ -162,7 +163,8 @@ class ModelTests(Close):
         self.backend.open["Safari"] = 0
         self.run_with(call("close_window", app="Safari"), say("ok"))
         self.assertEqual(self.closed(), [])
-        self.assertEqual(self.last_tool_results()[0], "Safari has no window open, so there is nothing to close.")
+        self.assertTrue(self.last_tool_results()[0].startswith(
+            "Safari has no window open, so there is nothing to close."))
 
     def test_the_model_hears_how_many_windows_are_left(self):
         self.backend.open["Safari"] = 3
@@ -182,8 +184,8 @@ class ModelTests(Close):
         results = self.last_tool_results()
         self.assertIn("Keychain is off limits", results[0])
         self.assertIn("1Password 7 is off limits", results[1])
-        self.assertEqual(results[2], "No open app is called Nothing. These are open: Notes, Safari, System Settings, "
-                                     "Claude, Brave Browser.")
+        self.assertTrue(results[2].startswith(
+            "No open app is called Nothing. These are open: Notes, Safari, System Settings, Claude, Brave Browser."))
         self.assertEqual((listed, self.closed()), ([], []))
 
     def test_only_an_everyday_name_is_taken(self):

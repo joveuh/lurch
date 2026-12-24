@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
-from test_lurch import Base, call, say  # noqa: E402
+from test_lurch import Base, call, say, question  # noqa: E402
 
 
 class FeedBackend(tv.DryRunBackend):
@@ -101,7 +101,7 @@ class ATaskThatGetsNowhereAsks(LongBase):
         self.backend.posts = 3
         self.start(call("see"), *scrolls(12))
         card = self.next_card()
-        self.assertEqual(card["text"], "4 actions so far on this command. The last 4 steps showed nothing new. Go on?")
+        self.assertEqual(question(card), "4 actions so far on this command. The last 4 steps showed nothing new. Go on?")
         self.assertEqual(self.done(), 4)
 
     def test_it_asks_once_the_new_text_has_run_out(self):
@@ -109,7 +109,7 @@ class ATaskThatGetsNowhereAsks(LongBase):
         self.settings.update({"max_total_actions": 200})
         self.start(call("see"), *scrolls(8), call("scroll", direction="up"), *scrolls(8))
         card = self.next_card()
-        self.assertEqual(card["text"], "11 actions so far on this command. The last 4 steps showed nothing new. Go on?")
+        self.assertEqual(question(card), "11 actions so far on this command. The last 4 steps showed nothing new. Go on?")
         self.assertEqual(self.done(), 11)
 
     def test_10_steps_with_nothing_new_are_enough_at_the_real_limits(self):
@@ -132,7 +132,7 @@ class ATaskThatGetsNowhereAsks(LongBase):
         self.start(call("see"), *steps)
         card = self.next_card()
         self.assertEqual(self.done(), 4)
-        self.assertEqual(card["text"], "4 actions so far on this command, and I saved 1 note in the list 'posts'. The "
+        self.assertEqual(question(card), "4 actions so far on this command, and I saved 1 note in the list 'posts'. The "
                                        "last 4 steps showed nothing new. Go on?")
 
     def test_only_looking_counts_too(self):
@@ -140,7 +140,7 @@ class ATaskThatGetsNowhereAsks(LongBase):
         self.settings.update({"max_actions": 2})            # so the look cap is 6
         self.start(*[step for _ in range(8) for step in (call("see"), call("wait", seconds=0))])
         card = self.next_card()
-        self.assertEqual(card["text"], "It has looked at the screen 6 times on this command. The last 2 steps showed "
+        self.assertEqual(question(card), "It has looked at the screen 6 times on this command. The last 2 steps showed "
                                        "nothing new. Go on?")
 
 
@@ -149,11 +149,11 @@ class TheFarCeiling(LongBase):
         self.settings.update({"max_total_actions": 10})
         self.start(call("see"), *scrolls(30))
         card = self.next_card()
-        self.assertEqual((card["text"], card["word"]), ("10 actions so far on this command. Go on?", None))
+        self.assertEqual((question(card), card["word"]), ("10 actions so far on this command. Go on?", None))
         self.assertEqual(self.done(), 10)
         self.assertEqual(self.engine.start("yes", via="mic")["reply"], "go")
         card = self.next_card(after=card["id"])
-        self.assertEqual(card["text"], "20 actions so far on this command. Go on?")
+        self.assertEqual(question(card), "20 actions so far on this command. Go on?")
         self.assertEqual(self.done(), 20)
         self.hub.answer(card["id"], "cancel")
         self.wait_done()
@@ -169,7 +169,7 @@ class TheFarCeiling(LongBase):
             return call("scroll", direction="down")
         self.start(call("see"), *scrolls(2), late, *scrolls(2))
         card = self.next_card()
-        self.assertEqual(card["text"], "This command has run over 60 minutes. Go on?")
+        self.assertEqual(question(card), "This command has run over 60 minutes. Go on?")
         self.assertEqual(self.done(), 2)
 
     def test_a_ceiling_no_higher_than_the_limit_turns_going_past_off(self):
@@ -195,7 +195,7 @@ class EveryoneElseAsksWhereTheyAlwaysDid(LongBase):
             for _ in range(60):
                 self.engine.tools.execute(run, "scroll", {"direction": "down"})
         self.assertEqual(self.done(), 40)
-        self.assertEqual([card["text"] for card in asked], ["40 actions so far on this command. Go on?"])
+        self.assertEqual([question(card) for card in asked], ["40 actions so far on this command. Go on?"])
 
     def test_a_script_and_another_web_page_do_too(self):
         asked = self.auto_answer("cancel")
@@ -204,7 +204,7 @@ class EveryoneElseAsksWhereTheyAlwaysDid(LongBase):
             self.start(call("see"), *scrolls(45), via=via)
             self.wait_done()
             self.assertEqual(self.done(), 40, via)
-            self.assertEqual([card["text"] for card in asked], ["40 actions so far on this command. Go on?"] * number)
+            self.assertEqual([question(card) for card in asked], ["40 actions so far on this command. Go on?"] * number)
 
     def test_the_owner_s_own_goes_on(self):
         asked = self.auto_answer("cancel")

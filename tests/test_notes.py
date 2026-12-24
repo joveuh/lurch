@@ -1,18 +1,26 @@
 """Tests for the notes Lurch keeps for itself: save_note, read_notes, clear_notes and the file they write.
 
-The same with the real Claude is in tests/talk_bench.py, cases 44 to 46.
+The same with the real Claude is in tests/talk_bench.py, cases 44 to 46 and 70.
 Run everything with:  python3 -m unittest discover -s tests
 """
+import os
+import shutil
 import stat
+import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
 from test_lurch import Base, call, say  # noqa: E402
+
+
+HERE = Path(__file__).resolve().parent
+WEB = os.getenv("LURCH_WEBTEST", "")
 
 
 class NotesBase(Base):
@@ -359,6 +367,90 @@ class InTheConversation(NotesBase):
         self.assertIsNone(self.engine._special_kind("save that as a note"))
         self.assertIsNone(self.engine._special_kind("remember this as my notes"))
         self.assertEqual(self.engine._special_kind("save that as standup"), "saved")
+
+
+class ANoteIsConfirmedAtOnce(NotesBase):
+    def noted(self):
+        return [c["text"] for c in self.cards("noted")]
+
+    def test_the_bubble_gets_a_line_the_moment_the_note_is_saved(self):
+        meanwhile = []
+
+        def look(body):
+            meanwhile.append((self.hub.state()["running"], self.noted()))
+            return say("Noted.")
+        self.do("make a note", call("save_note", text="milk and eggs went into 1 search"), look, via="mic")
+        self.assertEqual(meanwhile, [(True, ["Noted: milk and eggs went into 1 search"])])
+
+    @unittest.skipUnless(WEB, "set LURCH_WEBTEST to a folder that has node_modules with jsdom")
+    def test_the_bubble_page_shows_the_line(self):
+        shutil.copy(HERE / "web" / "noted_page.test.mjs", Path(WEB) / "noted_page.test.mjs")
+        page = subprocess.Popen(["node", "noted_page.test.mjs", self.engine.base_url], cwd=WEB, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(page.kill)
+        self.assertEqual(page.stdout.readline().strip(), "ready")
+        self.tool(self.run_of(), "save_note", text="milk and eggs went into 1 search")
+        out, err = page.communicate(timeout=90)
+        self.assertEqual((out.strip(), page.returncode), ("Noted: milk and eggs went into 1 search", 0), err[-2000:])
+
+    def test_it_is_read_aloud_when_every_card_is(self):
+        for mode, heard in (("all", ["Noted: buy oats", "Done."]), ("needs", []), ("off", [])):
+            self.settings.update({"speak": mode})
+            with mock.patch.object(self.engine.speaker, "say") as spoken:
+                self.do("make a note", call("save_note", text=f"buy oats"), say("Done."), via="mic")
+            self.assertEqual([c.args[0] for c in spoken.call_args_list], heard, mode)
+            self.file.unlink()
+
+    def test_3_pieces_of_1_request_leave_1_note(self):
+        def more(words):
+            def step(body):
+                self.engine.start(words, via="mic")
+                return call("see")
+            return step
+        self.do("make a note that I typed oats",
+                call("save_note", text="I typed oats"),
+                more("And honey."), call("save_note", text="I typed oats and honey", replace=True),
+                more("Those should have been 2 searches."),
+                call("save_note", text="I typed oats and honey in 1 search: they should be 2", replace=True),
+                say("Noted."), via="mic")
+        self.assertEqual(len(self.rows()), 1)
+        self.assertTrue(self.rows()[0].endswith("[notes] I typed oats and honey in 1 search: they should be 2"))
+        self.assertEqual(self.noted(), ["Noted: I typed oats and honey in 1 search: they should be 2"])
+        self.assertEqual(self.engine._noted(self.hub.run), {"notes": 1})
+        told = str(self.model.requests[-1]["messages"])
+        self.assertIn("in place of the note you saved before", told)
+        self.assertIn("call save_note with `replace` true", told)
+
+    def test_nothing_but_the_owners_words_writes_a_note_over(self):
+        run = self.run_of()
+        self.tool(run, "save_note", text="skip Jane Doe", list="skip")
+        out = self.tool(run, "save_note", text="skip John Roe", list="skip", replace=True)
+        self.assertIn("stays beside this one", out["text"])
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_only_the_note_saved_last_is_replaced_and_hand_written_lines_stay(self):
+        self.file.write_text("call the dentist\n2026-12-01 09:00 [skip] Ann Poe\n", encoding="utf-8")
+        run = self.run_of()
+        self.tool(run, "save_note", text="John Roe", list="skip")
+        run.joined += 1
+        out = self.tool(run, "save_note", text="John Roe, until May", replace=True)     # the list stays the same
+        self.assertIn("The list 'skip' holds 2 notes.", out["text"])
+        self.assertEqual([row.split("] ")[-1] for row in self.rows()],
+                         ["call the dentist", "Ann Poe", "John Roe, until May"])
+
+    def test_a_long_note_is_cut_at_a_word(self):
+        self.tool(self.run_of(), "save_note", text="word " * 40)
+        text = self.noted()[0]
+        self.assertTrue(text.endswith("word \u2026"), text)
+        self.assertLess(len(text), 100)
+
+    def test_a_task_that_collects_gets_a_count_and_no_voice_from_its_3rd_note(self):
+        run, heard = self.run_of(), []
+        self.hub.on_card = lambda card: heard.append(card.text)
+        for n in range(1, 5):
+            self.tool(run, "save_note", text=f"post {n}", list="posts")
+        self.assertEqual(heard, ["Noted: post 1", "Noted: post 2"])
+        self.assertEqual(self.noted(), ["Noted: 4 notes in the list 'posts' so far"])
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
-from test_lurch import Base, FrontPeekaboo, call, say  # noqa: E402
+from test_lurch import Base, FrontPeekaboo, call, say, question  # noqa: E402
 
 SEARCH = "https://www.amazon.ca/s?k=espresso+maker"
 
@@ -83,7 +83,7 @@ class StepTests(Base):
         self.settings.update({"auto_mode": False})
         asked = self.auto_answer("go")
         self.run_with(call("open_address", address=SEARCH), say("ok"))
-        self.assertEqual([card["text"] for card in asked], ["Open amazon.ca in Safari?"])
+        self.assertEqual([question(card) for card in asked], ["Open amazon.ca in Safari?"])
         self.assertEqual(len(self.backend.calls), 1)
 
     def test_a_site_said_out_loud_opens_with_no_model_at_all(self):

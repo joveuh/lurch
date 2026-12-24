@@ -23,7 +23,7 @@ import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
 from pretend_screen import PretendMac  # noqa: E402
 from safety_rows import ALL, LEVELS  # noqa: E402
-from test_lurch import Base, call, say  # noqa: E402
+from test_lurch import Base, call, say, question  # noqa: E402
 from test_web_tasks import NEEDS_JSDOM, NODE, WEB  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -369,7 +369,7 @@ class EngineTests(Base):
         self.engine.start(text, via=via)
         self.wait_done()
         self.assertEqual(self.run_lines()[-1]["asks"], len(self.asked))
-        return [card["text"] for card in self.asked]
+        return [question(card) for card in self.asked]
 
     ASK = (call("click", on="T1", label="Message Test Chat"),
            call("type_text", text="What is the capital of Peru?", press_return=True),
@@ -416,7 +416,7 @@ class EngineTests(Base):
             for name, args in steps:
                 self.engine.tools.execute(run, "see", {})
                 self.engine.tools.execute(run, name, args)
-            cards[level] = [(card["text"], bool(card["word"])) for card in self.asked]
+            cards[level] = [(question(card), bool(card["word"])) for card in self.asked]
             self.engine.mcp_end(run.id)
         self.assertEqual(len(cards["sending"]), 8)               # all but the click on Next
         self.assertEqual(cards["paying"], cards["sending"])
@@ -490,7 +490,7 @@ class EngineTests(Base):
             run = self.engine.mcp_session("codex")
             self.engine.tools.execute(run, "see", {})
             self.engine.tools.execute(run, "click", {"on": "B1"})
-            self.assertEqual([c["text"] for c in self.asked], ["Click an unnamed button in Brave Browser? I can't read its name."])
+            self.assertEqual([question(c) for c in self.asked], ["Click an unnamed button in Brave Browser? I can't read its name."])
             self.assertTrue(self.asked[0]["word"])
             self.engine.mcp_end(run.id)
         self.assertEqual(self.backend.calls, [])
@@ -579,7 +579,7 @@ class SpokenGoTests(Base):
                 self.backend.app = app
                 self.settings.update(LEVELS[level])
                 card = self.card(*steps, look=(BOX, thing))
-                self.assertIn(words, card["text"])
+                self.assertIn(words, question(card))
                 self.assertEqual(bool(card["word"]), guarded, words)
                 answer = self.hear(f"Go {card['word']}." if guarded else "Go.", via=via)
                 self.assertEqual((answer.get("answered"), answer.get("reply")), (card["id"], "go"), words)
@@ -588,7 +588,7 @@ class SpokenGoTests(Base):
     def test_the_card_about_too_many_steps_takes_a_plain_go(self):
         self.settings.update({"max_actions": 1})
         card = self.card(call("click", on="T1"), call("click", on="T1"))
-        self.assertEqual((card["text"], card["word"]), ("1 actions so far on this command. The last step showed nothing new. Go on?", None))
+        self.assertEqual((question(card), card["word"]), ("1 actions so far on this command. The last step showed nothing new. Go on?", None))
         self.assertEqual(self.hear("yes")["reply"], "go")
         self.assertEqual(len(self.done()), 2)
 

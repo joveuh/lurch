@@ -95,7 +95,9 @@ class OpenPageTests(Mac):
     def test_a_blocked_browser_is_neither_listed_nor_reached(self):
         self.mac(window(11, NEWS), window(12, COPILOT, docked=True, app="Google Chrome"))
         self.settings.update({"blocked_apps": ["Google Chrome"]})
-        self.go(call("windows"), call("open_app", name="Google Chrome", window=12), call("open_address", address=SITE, app="Brave"))
+        # the wait, so that open_address comes with no look at the screen since it may have changed
+        self.go(call("windows"), call("open_app", name="Google Chrome", window=12), call("wait", seconds=0),
+                call("open_address", address=SITE, app="Brave"))
         self.assertNotIn(COPILOT, json.dumps(self.model.requests[-1]["messages"][1:]).replace(SAID, ""))
         self.assertTrue(next(w for w in self.backend.all if w["id"] == 12)["docked"])
 
@@ -127,6 +129,7 @@ class AddressTests(Mac):
         told = self.told("open_address")
         self.assertIn('11 "Harbour News: the ferry is back" of Brave Browser; 12 "Weather" of Brave Browser', told)
         self.assertIn("look for the page among the tabs", told)
+        self.assertIn("the other tabs can't be listed", told)        # the prompt says never to go through the windows
         self.assertEqual(self.did(), [])
 
     def test_when_every_tab_has_been_looked_at_it_opens(self):

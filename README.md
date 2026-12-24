@@ -15,7 +15,7 @@ Lurch is a free Mac app that does what you say: you speak or type a task, and an
 
 It can:
 
-- Open an app or a web address, close a window, click buttons and links, choose menu items, scroll, press keys and type text. A task keeps to 1 tab for each site, unless you ask for another.
+- Open an app or a web address, close a window, click buttons and links, choose menu items, scroll, press keys, put text into fields and copy text from one place to another. A task keeps to 1 tab for each site, unless you ask for another. It goes to any browser tab, in any window, by the tab's title.
 - Work in a web page: it lists the page's buttons, links and fields and presses them, in Chrome, Brave, Edge and Arc and in apps built on the same engine, such as Claude, Slack and VS Code. Those apps list nothing inside a page until a program asks, so Lurch asks the app in front before each look. They also let no program press what is on that list, so Lurch moves your mouse pointer there and clicks. Leave the mouse alone while it does.
 - Work beside you. It keeps to its own window, wherever you click, and waits for a pause in your typing before it brings that window to the front. Then it puts yours back.
 - Do a task with several steps, such as "open Notes, make a new note and type milk, eggs and bread".
@@ -35,7 +35,7 @@ It can't:
 - Answer out loud, unless you switch that on in the settings, under Voice. It writes its answers in the bubble.
 - Work on anything but a Mac.
 
-Lurch is new. It has been built and used on 1 Mac, with an Apple chip and macOS 27. Its tests cover the safety checks, the pages and the talk with each model, and they use a pretend screen. Looking at a real screen and opening apps have worked. In a test page in Brave, every click, typed word and scroll arrived, each exactly once, and so did a click on a spot in the picture. Other browsers haven't been tried that way yet. **A task of several steps, done by a model on a real screen from start to finish, has not been confirmed yet.** Start in [practice mode](#practice-mode).
+Lurch is new. It has been built and used on 1 Mac, with an Apple chip and macOS 27. Its tests cover the safety checks, the pages and the talk with each model, and they use a pretend screen. Looking at a real screen and opening apps have worked. In a test page in Brave, every click, typed word and scroll arrived, each exactly once, and so did a click on a spot in the picture. Other browsers haven't been tried that way yet. **With Claude Opus and Claude Sonnet, tasks of several steps have been done on a real screen from start to finish, on that 1 Mac.** Thinking effort Low is the fastest setting, and Lurch starts with it. Models that run on your Mac are still being tested, and the small ones tried so far make more mistakes. Start in [practice mode](#practice-mode).
 
 ## What you need
 
@@ -156,16 +156,18 @@ python3 lurch.py bench --all
 
 - While it works, keep talking. Add to the task, change your mind ("no wait, open Reminders"), or ask a question, and it answers while it goes on.
 - Say "wait a minute" and it does nothing until you speak again, such as "okay, go on". Say "don't do anything yet, I'm thinking out loud", explain what you want, then say "okay, do it".
-- Talk that isn't meant for Lurch, such as a phone call, does nothing. The model decides that from your words, so it can get it wrong.
+- Talk that isn't meant for Lurch, such as a phone call, does nothing. The model decides that from your words, so it can get it wrong. Speech that starts with another assistant's name (Alexa, Hey Siri, OK Google, Hey Google) is dropped before any model sees it.
 - With more than 1 screen, you can say "on my other screen" or "move this window to my other screen".
-- To stop a task, say "stop" or click the round black button. The X only hides the bubble and turns the microphone off, and the task goes on.
+- While a task runs, the bubble shows the task's name and the step under it. It moves off the spot a step is about to use, and shows a waiting card and the answer beside the window Lurch works in. When the task ends, it goes back to where you put it.
+- To stop a task, say "stop" or click the round black button. The bubble then says in 1 line how far the task got. The X only hides the bubble and turns the microphone off, and the task goes on.
 - When a step waits for you, click **Go** or **No** in the bubble. You never have to click: say "go", "send it" or "no", or turn a step down with a reason: "wait, change the name first". When the step pays, deletes or restarts the Mac, the card shows a word, and you say go with that word, as in "go maple".
 - Each command builds on the ones before it: what you said, what Lurch did and what it answered. So you can say "open the second one", "no, the other one" or "do the same for the next person", tell it something once, or stop a task and say "go on" later.
 - What the screen shows now wins over what Lurch remembers doing. If a page shows that a request wasn't sent, Lurch sends it again, and that still waits for your Go. What you told Lurch yourself still holds.
 - To start over, say "forget that" or "new task". You can go straight on, as in "new task: open my calendar". The memory also ends when you close the bubble with its X, when you quit Lurch, or after 2 hours without a command.
 - When 2 ways lead to what you asked for, Lurch is told to pick one and go on, and to ask only for what you alone know, such as which of 2 people you mean.
+- A task that asks for several things, such as "draft these posts" or "add milk, bread and eggs", is checked part by part before Lurch answers, and the answer says how many of how many are done and why any are left.
 - For a long list, such as every post on a page, Lurch saves what each screen shows to its notes as it scrolls. A task you gave goes on past 40 steps or 5 minutes by itself while its last steps still bring something new: a new note, new text on the screen or a new page. It asks "Go on?" when the last 10 steps brought nothing new, and at 400 steps or 60 minutes whatever they brought ([4 settings](docs/settings.md) change these numbers). The card says how many steps it took and how many notes it saved, and "yes" or "go" continues. A task from an outside agent, a script or another web page still asks after 40 steps or 5 minutes. If a task ends there, Lurch says how far it got, and "go on" carries on from the notes.
-- Say "note that", "remember" or "skip this one" and Lurch writes it in its own notes at once. This needs no Go and works whatever app is in front. It reads them back at the end of the task, and later you can ask "whom did I skip?", "what did you note?" or "read me your notes". "Open my Notes app" opens Apple's Notes. After "show me my notes", which could mean either, Lurch reads its own and says that Apple's Notes is a different place. "Forget that" leaves the notes. To remove one list, say "clear my skip list", or edit `~/.lurch/notes.txt` yourself.
+- Say "note that", "remember" or "skip this one" and Lurch writes it in its own notes at once, and the bubble shows the first words of the note ("Noted: …"). This needs no Go and works whatever app is in front. When you go on about the same note, it stays 1 note. It reads them back at the end of the task, and later you can ask "whom did I skip?", "what did you note?" or "read me your notes". "Open my Notes app" opens Apple's Notes. After "show me my notes", which could mean either, Lurch reads its own and says that Apple's Notes is a different place. "Forget that" leaves the notes. To remove one list, say "clear my skip list", or edit `~/.lurch/notes.txt` yourself.
 - After a task works, say "save that as standup". "Run standup" does it again with no model.
 
 These run at once, with no model: "open Safari", "open Chrome", "show me Brave", "minimize the Claude window", "hide Notes", "close the settings window", "scroll down", "press escape", "type hello" and "click New Note". A "type" command that names a search, text or address box, or says to click a button or link after the text, goes to the model. When speech to text spells an open app's name its own way ("clawed" for Claude), Lurch still shows, minimizes or hides it. "Minimize it" and "hide this" mean the window in front. Closing a window needs the exact name.
@@ -205,7 +207,7 @@ What leaves your Mac depends on the model:
 - **Your notes** go to the model when it reads them, and each command says how many notes each list holds. A note saved by a model on your Mac isn't shown to Claude or to an Ollama cloud model.
 - **Your words** are the task and a record of the conversation before it: your earlier commands, the steps Lurch took, the text a model typed for you, the names of the windows and the answers. The record is at most 12,000 characters, about 3,000 tokens. Of a plain "type ..." command it holds only how long the text was.
 - That record is kept in memory and never written to a file. The files that say what each task did are listed below, and Lurch never sends them anywhere. What you told a model on your Mac isn't passed on to Claude when you switch.
-- **Your clipboard** is read only when Lurch copies or pastes for its own work, so that it can put back what you had there. That stays in memory for a moment, on your Mac, and goes to no model and into no file.
+- **Your clipboard** is read only when Lurch copies, pastes or puts a text into a field, so that it can put back what you had there. That stays in memory for a moment, on your Mac, and goes to no model and into no file.
 - **The screen list** is the names of the buttons and fields in the window Lurch works in, with the text in them. In a web page that means the page too: its links, buttons, fields and text, such as your messages or your feed.
 - **The names of your open windows**: the model can ask for a list of the windows on all your screens, and of your browsers' windows in the Dock. It gets each one's app and the first 60 characters of its title. When a step opens an app, the answer names that app's other windows the same way. When a step changes a browser window that isn't in front, the answer names that window too. The password apps that Lurch never looks at are left out.
 - **A picture** of that window goes along each time Lurch looks, which is after almost every step. With Claude you can't turn the pictures off.
@@ -237,7 +239,9 @@ To remove everything, quit Lurch, then delete the app, `~/.lurch` and `~/.peekab
 
 Lurch can press anything it can read by name in the window it works in, choose any menu item there, open any app or web address, close or minimize any app's front window, and hide any app. These checks run before each step, whatever the model wants.
 
-A mouse click lands on whatever lies on top. So right before one, Lurch asks macOS what is at that point, and it clicks nothing when another window covers it, the page has moved, or a button is there that it hasn't read yet. When its own bubble is in the way, the bubble steps aside for that moment. When the spot is past the edge of the screen, Lurch moves the window onto the screen first.
+A mouse click lands on whatever lies on top. So right before one, Lurch asks macOS what is at that point, and it clicks nothing when another window covers it, the page has moved, or a button is there that it hasn't read yet. When its own bubble is in the way, the bubble steps aside for that moment. When the spot is past the edge of the screen, Lurch moves the window onto the screen first. A step that is refused or fails comes back with the screen as it is now.
+
+A click names what it wants by an id and a name from the latest list. When the id no longer fits the name, because the page has changed, and exactly 1 element on the list has that name, Lurch clicks that one, and the checks below judge it. Otherwise nothing is clicked.
 
 ### What waits for your Go
 
@@ -263,6 +267,9 @@ The table **Which steps ask you first**, in the settings under Safety, has 1 row
 | Words you added | Buttons and menu items with a word that you added to `stop_words`. This row shows once there is one | Ask me |
 
 - The words count in the names of buttons, links and menu items, and a click on a word or a picture inside such a button counts too. When a step is of 2 kinds, such as a button called "Submit order", the stricter row decides.
+- A click into a text field is never held for a word in the field's name, such as "Post body text field": it only puts the cursor there. A click on a heading, or on a line of text with more than 6 words, isn't held either. A shorter line of text still is, because a page can build a button out of one.
+- A click on a browser tab, or `open_app` going to a tab, is never held for a word in the tab's title, such as "Submit to r/toys": it only shows that tab. A tab that a web page draws for itself is judged like a button.
+- Every card names the row it comes from, as in `Safety setting: "Post or publish".`, and so do its notification and its line in `actions.log`. A row marked "(always asks)" is one from the list below, which has no choice to change.
 - A Go to an invitation also covers the "Send without a note" that comes right after it.
 - With "Do it" for paying or deleting, words on a web page or in an email can make Lurch pay or delete with no card for you to stop it. The row says so. The same holds for sending.
 - Lurch tells a search from a form by the field: its kind, its name and the hint in it. When that is unclear, Return counts as submitting a form. A search sends what was typed to that site. Opening a web address never asked, and an address can carry words too, so a search with no card adds no new way for text to leave your Mac.
@@ -272,7 +279,7 @@ The table **Which steps ask you first**, in the settings under Safety, has 1 row
 
 These always ask, whatever the table says:
 
-- Every step in System Settings, Terminal, Script Editor, Automator, Shortcuts and Disk Utility, because they can change anything on the Mac. The 1 exception is closing, minimizing or hiding System Settings, because that changes no setting.
+- Every step in System Settings, Terminal, Script Editor, Automator, Shortcuts and Disk Utility, because they can change anything on the Mac. Opening one of them asks too. There are 2 exceptions. Opening another app, such as Notes, while one of them is in front doesn't ask, because that does nothing inside it. Closing, minimizing or hiding System Settings doesn't ask, because that changes no setting.
 - Typing in a window with a password field, unless the cursor is clearly in another field.
 - Return in a code editor, code typed into a browser's address bar, typing in a browser's developer tools on a page from your own Mac, and the keys that open Spotlight or another launcher. Each can run a command or open anything.
 - Any step that could change Lurch's own settings from another app: typing the path of the `~/.lurch` folder, and every step but leaving in a window that shows a file from that folder or the folder itself. The folder with Lurch's own program counts too.
@@ -354,6 +361,14 @@ python3 tools/speed_test.py --packages /path/to/node_modules --passes 3
 ```
 
 `--models opus:low,haiku:low` compares models, and `--against old=/path/to/old/lurch.py` runs 2 copies of Lurch turn about, which is the fair way to compare them while the Mac is busy with other work.
+
+**Time each kind of step:** this times clicks, typing, keys, scrolling, and opening a page or an app on the pretend screen, with what a call to Peekaboo costs on a real Mac added. It uses no model.
+
+```bash
+python3 tests/step_times.py --packages /path/to/folder-with-node_modules
+```
+
+`--checkout /path/to/old/lurch` times another copy, to compare.
 
 ## More to read
 

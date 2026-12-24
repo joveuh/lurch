@@ -33,12 +33,15 @@
   .close:hover { background: #eef0f3; color: var(--ink); }
   .cross { width: 10px; height: 10px; stroke: currentColor; stroke-width: 2; stroke-linecap: round; fill: none; }
 
-  .pill { display: flex; align-items: center; gap: 12px; background: #fff; border-radius: 999px; padding: 7px 7px 7px 18px;
+  .pill { display: flex; align-items: center; gap: 12px; background: #fff; border-radius: 26px; padding: 7px 7px 7px 18px;
           min-height: 44px; box-shadow: 0 4px 16px rgba(0, 0, 0, .18); font-weight: 600; font-size: 15px; }
   .pill.nostop { padding-right: 18px; }
   .pill.error { background: var(--bad-wash); color: var(--bad); }
   .pill .words { display: flex; flex-direction: column; min-width: 0; }
   .pill .label { overflow-wrap: anywhere; }
+  .pill .step { font-size: 13px; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
+  /* the microphone hears sound: a small mark beside the words, which stay as they are */
+  .ear { flex: none; width: 16px; height: 16px; color: var(--blue-deep); }
   .pill .by { color: var(--mute); font-size: 12px; font-weight: 500; line-height: 1.25; overflow-wrap: anywhere; }
   .stopbtn { flex: none; width: 30px; height: 30px; padding: 0; border-radius: 50%; border: none; background: #111; cursor: pointer; display: grid; place-items: center; }
   .stopbtn::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: #fff; }
@@ -77,7 +80,7 @@
   .card .acts button.primary { background: #111; border-color: #111; color: #fff; }
   .card .acts input { flex: 1; min-width: 0; font-weight: 500; cursor: text; }
   .card .acts input::placeholder { color: var(--mute); opacity: 1; }
-  .card .note { margin-top: 6px; color: var(--mute); font-size: 12px; }
+  .card .note, .card .setting { margin-top: 6px; color: var(--mute); font-size: 12px; }
   .card .note strong { color: var(--ink); }
 </style>
 </head>
@@ -90,7 +93,8 @@
     </div>
   </div>
   <div class="pill" id="pill" role="status" aria-live="polite">
-    <span class="words"><span class="label" id="label">Connecting</span><span class="by" id="by" hidden></span></span>
+    <span class="words"><span class="label" id="label">Connecting</span><span class="step" id="step" hidden></span><span class="by" id="by" hidden></span></span>
+    <svg class="ear" id="ear" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img" aria-label="Hearing you" hidden><path d="M2 6v4M6 3v10M10 5v6M14 7v2"/></svg>
     <button class="setupbtn" id="setup" type="button" hidden>Set Up Permissions…</button>
     <button class="stopbtn" id="stop" type="button" aria-label="Stop"></button>
   </div>
@@ -145,7 +149,8 @@ function view() {
   const waiting = state.cards.find((c) => c.waiting && c.run_id);      // a card about the settings holds no task up
   if (micError) return { mode: "error", label: micError, stop: false };
   if (state.running) {
-    if (state.listening && (speaking || waiting?.kind === "question")) return { mode: "listening", label: "Listening", stop: true };
+    // sound alone never takes the task's name off the bubble: the small mark beside it says that the microphone hears
+    if (state.listening && waiting?.kind === "question") return { mode: "listening", label: "Listening", stop: true };
     if (waiting) return { mode: "waiting", label: waiting.kind === "confirm" ? "Waiting for your Go" : "Waiting for your answer", stop: true };
     if (state.run && state.run.pill) return { mode: "listening", label: state.run.pill, stop: true };   // it waits for words
     const title = state.run && state.run.title;
@@ -182,10 +187,14 @@ function renderCards() {
   box.replaceChildren();
   for (const card of cards) {
     const offer = app && card.setup;                       // a missing permission: a button takes the menu's place
+    let message = offer ? card.setup : card.more || card.text;
+    // the Safety row is the text's last line: it goes under the text, so that a long one can't scroll it out of sight
+    if (card.setting && !offer) message = message.slice(0, -card.setting.length - 1);
     const node = el("div", { class: "card " + card.kind, "data-id": card.id },
-      el("div", { class: "text" }, offer ? card.setup : card.more || card.text),
+      el("div", { class: "text" }, message),
       el("button", { class: "x", type: "button", "aria-label": "Close this message",
                      onclick: () => api("POST", `/voice/cards/${card.id}/dismiss`, {}) }, $("hide").firstElementChild.cloneNode(true)));
+    if (card.setting) node.append(el("div", { class: "setting" }, card.setting));
     if (offer) node.append(el("div", { class: "acts" }, el("button", { type: "button", onclick: openSetup }, "Set Up Permissions…")));
     if (card.buttons.length) {
       node.append(el("div", { class: "acts" }, ...card.buttons.map((b) =>
@@ -226,6 +235,12 @@ function render() {
   $("pill").hidden = idle;
   $("line").hidden = !idle;
   $("label").textContent = v.label;
+  // under the task's name, the step that is running now
+  const step = state && state.running && (v.mode === "working" || v.mode === "titled") ? state.status : "";
+  $("step").textContent = step;
+  $("step").hidden = !step;
+  // an SVG has no `hidden` property of its own, so the attribute is set
+  $("ear").toggleAttribute("hidden", !(state && state.running && state.listening && speaking));
   // which model answers, under the words, while it listens or works
   const by = state && state.answering && ["listening", "working", "titled", "waiting"].includes(v.mode)
     ? state.run && state.running && state.run.via === "mcp" ? state.run.source : state.answering.label : "";
@@ -235,7 +250,7 @@ function render() {
   $("pill").classList.toggle("nostop", !v.stop && $("setup").hidden);
   $("pill").classList.toggle("error", v.mode === "error");
   $("stop").hidden = !v.stop;
-  $("mark").classList.toggle("dim", v.mode === "listening" && speaking);
+  $("mark").classList.toggle("dim", Boolean(state && state.listening) && speaking);
   renderCards();
   if (idle && visible && wantsKeys) { wantsKeys = false; $("text").focus(); }
   tellWindow();
@@ -251,9 +266,15 @@ function tellWindow() {
   });
   const visible = isVisible(), box = $("bubble").getBoundingClientRect();
   const asked = Boolean($("cards").querySelector("input"));
+  // where the desktop app should keep the bubble for now: off the spot a step acts on, and beside the window Lurch
+  // works in while a card waits there or the task's answer shows
+  const run = state && state.run;
+  const beside = Boolean(run) && shownCards().some((c) => c.run_id === run.id &&
+    (c.waiting || (!state.running && ["answer", "error", "stopped"].includes(c.kind))));
   window.webkit?.messageHandlers?.lurchSize?.postMessage({
     visible, width: Math.ceil(box.width) + 24, height: Math.ceil(box.height) + 24,
     aside: Boolean(state && state.bubble_aside),           // a mouse click is on its way to something under the bubble
+    place: state && state.place ? { ...state.place, beside } : {},
     keys: visible && ($("bubble").dataset.mode === "idle" || asked),       // the text line and a question's answer are typed
     shapes: places(".mark, .pill, .line, .card"), controls: places("button, input:not(:placeholder-shown), .card .text.long"),
     fields: places("input:placeholder-shown") });

@@ -167,11 +167,30 @@ looksClosable('a title')
 assert.equal($('#by').textContent, 'qwen-test')
 assert.ok(label().split(' ').length <= 5)
 
-// 6. speaking during the run shows Listening again, then the title comes back
+// 6. sound during the run takes nothing off the bubble: the task's name and the running step stay, with a small mark beside
+const heardMark = () => !$('#ear').hasAttribute('hidden')
+assert.equal(heardMark(), false)
 mic.onSpeaking(true)
-await waitFor('Listening while speaking', () => label() === 'Listening' && $('#mark').classList.contains('dim'))
+await waitFor('the hearing mark', () => heardMark() && $('#mark').classList.contains('dim'))
+assert.equal(label(), 'Find a contour pillow')
+assert.equal(mode(), 'titled')
 mic.onSpeaking(false)
-await waitFor('the title again', () => label() === 'Find a contour pillow')
+await waitFor('the hearing mark to go', () => !heardMark())
+// under the name, the step that runs now, as the server says it
+dom.window.eval('window.__state = state; take({ ...state, status: "Clicking Add to cart", cards: [] })')
+assert.equal($('#step').textContent, 'Clicking Add to cart')
+assert.equal(shown($('#step')), true)
+assert.equal(label(), 'Find a contour pillow')
+mic.onSpeaking(true)
+assert.equal($('#step').textContent, 'Clicking Add to cart', 'sound replaced the step')
+assert.equal(heardMark(), true)
+looksClosable('a running step')
+mic.onSpeaking(false)
+// the desktop app is told where not to be, and that nothing waits yet
+const placed = { task: 'abc', avoid: [40, 50, 60, 20], window: [0, 30, 800, 600] }
+dom.window.eval(`take({ ...state, place: ${JSON.stringify(placed)} })`)
+assert.deepEqual(JSON.parse(JSON.stringify(sizes.at(-1).place)), { ...placed, beside: false })
+dom.window.eval('take(window.__state)')
 
 // 7. a sentence joins the run
 await say('only the ones under 40 dollars')
@@ -180,8 +199,11 @@ await waitFor('the sentence to join', async () => (await api('GET', '/voice/stat
 // 8. the step that waits for a Go shows its question with Go and No in the bubble
 await waitFor('the Go question', () => label() === 'Waiting for your Go')
 assert.equal(mode(), 'waiting')
+assert.equal(shown($('#step')), false)                                     // nothing runs while it waits
+assert.equal(sizes.at(-1).place.beside, true)                              // and it goes beside the window
 const card = await waitFor('the card', () => $$('.card.confirm')[0])
 assert.equal(card.querySelector('.text').textContent, 'Click "Send" in Notes?')
+assert.equal(card.querySelector('.setting').textContent, 'Safety setting: "Send a message or an email".')      // under the text
 assert.equal(card.querySelector('.note').textContent, 'Click, or say \u201cgo\u201d or \u201cno\u201d.')
 assert.deepEqual($$('.card.confirm button[data-reply]').map((b) => b.textContent), ['Go', 'No'])
 assert.equal(sizes.at(-1).visible, true)
@@ -205,6 +227,9 @@ click($$('.card.confirm button[data-reply]')[0])
 // 9. the run ends, its answer shows under the pill, and the microphone is still open
 await waitFor('the answer', () => $$('.card.answer').length === 1)
 assert.equal($('.card.answer .text').textContent, 'Sent it.')
+assert.equal(shown($('#step')), false)
+assert.equal(sizes.at(-1).place.beside, true)                              // the answer shows beside the window too
+assert.equal(sizes.at(-1).place.task, '')
 assert.equal(label(), 'Listening')
 assert.equal(mic.stops, 1)
 looksClosable('an answer')

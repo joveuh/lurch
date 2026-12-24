@@ -153,7 +153,8 @@ class WhatTheLogSays(Base):
             self.engine.start("go")
             self.wait_done()
         self.assertEqual(self.log_lines()[-1]["outcome"], "failed: It went away [meant [100, 260, 80, 40]]")
-        self.assertEqual(self.last_tool_results()[-1], "It went away")
+        self.assertTrue(self.last_tool_results()[-1].startswith("It went away. The screen as it is now is below"),
+                        self.last_tool_results()[-1])
 
 
 if __name__ == "__main__":

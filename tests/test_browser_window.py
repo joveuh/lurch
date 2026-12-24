@@ -120,6 +120,13 @@ class LinkTests(Mac):
         self.assertIn("button  Invite to connect", told)
         self.assertNotIn("has changed since", told)
 
+    def test_a_window_with_no_title_is_no_opened_page(self):
+        """On 2026-12-24 the list of suggestions under an address bar counted as a changed browser window."""
+        self.mac(window(12, NEWS), screens=[MAIN])
+        self.backend._open = lambda: self.backend.all.insert(1, window(13, ""))
+        self.go(OPEN)
+        self.assertNotIn("has changed since", self.told("click"))
+
     def test_a_look_at_the_wrong_one_of_2_browser_windows_says_so(self):
         self.mac(window(11, POST), window(12, NEWS), comes=True, stuck=99)       # what happened on 2026-12-23
         self.go(OPEN, call("open_app", name=BRAVE), call("move_window", screen=2))
