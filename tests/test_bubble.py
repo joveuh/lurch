@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
 from test_lurch import FAKE_CLAUDE, Base, call, say, tool_results  # noqa: E402
+from webtest_folder import REFUSED, WEB  # noqa: E402
 
 
 def all_text(body):
@@ -657,12 +658,11 @@ class OlderServerTests(Base):
         self.assertEqual(tv.LOADED_CODE, tv.code_version())
 
 
-WEB = os.getenv("LURCH_WEBTEST", "")
 HERE = Path(__file__).resolve().parent
 
 
 @unittest.skipUnless(WEB and Path(WEB, "node_modules", "jsdom").exists() and shutil.which("node"),
-                     "set LURCH_WEBTEST to a folder where `npm install jsdom` was run")
+                     REFUSED or "set LURCH_WEBTEST to a folder where `npm install jsdom` was run")
 class BubblePageTests(Base):
     """The bubble's page in a stand-in browser, driven by the server's real status events."""
 

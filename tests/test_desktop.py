@@ -16,14 +16,15 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-WEB = os.getenv("LURCH_WEBTEST", "")
-needs_web = unittest.skipUnless(WEB and Path(WEB, "node_modules", "jsdom").exists() and shutil.which("node"),
-                                "set LURCH_WEBTEST to a folder where `npm install jsdom` was run")
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
 from test_lurch import Base  # noqa: E402
+from webtest_folder import REFUSED, WEB  # noqa: E402
+
+needs_web = unittest.skipUnless(WEB and Path(WEB, "node_modules", "jsdom").exists() and shutil.which("node"),
+                                REFUSED or "set LURCH_WEBTEST to a folder where `npm install jsdom` was run")
 
 
 class NameTests(Base):

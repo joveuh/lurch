@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
-from test_bubble import HERE, WEB  # noqa: E402
+from test_bubble import HERE, REFUSED, WEB  # noqa: E402
 from test_lurch import Base, call, say  # noqa: E402
 from test_real_clicks import BRAVE, Mac, window  # noqa: E402
 
@@ -354,7 +354,7 @@ class NegativePlaces(unittest.TestCase):
         self.assertEqual(tv.screen_of([LEFT, MAIN], [-100, 0, 300, 300]), 2)
 
 
-@unittest.skipUnless(WEB, "set LURCH_WEBTEST to a folder that has jsdom")
+@unittest.skipUnless(WEB, REFUSED or "set LURCH_WEBTEST to a folder that has jsdom")
 class Page(unittest.TestCase):
     def test_1_2_and_16_where_long_talk_is_cut_and_how_long_words_are_held(self):
         shutil.copy(HERE / "web" / "talk_page.test.mjs", Path(WEB) / "talk_page.test.mjs")

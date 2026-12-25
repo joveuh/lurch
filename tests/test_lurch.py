@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
+from webtest_folder import REFUSED, WEB  # noqa: E402
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -2213,12 +2214,11 @@ class RealClaudeHandshakeTests(Base):
 
 # --------------------------------------------------------------------------- the screen parts
 
-WEB = os.environ.get("LURCH_WEBTEST", "")
 HERE = Path(__file__).resolve().parent
 
 
 @unittest.skipUnless(WEB and Path(WEB, "node_modules", "jsdom").exists() and shutil.which("node"),
-                     "set LURCH_WEBTEST to a folder where `npm install jsdom react react-dom esbuild` was run")
+                     REFUSED or "set LURCH_WEBTEST to a folder where `npm install jsdom react react-dom esbuild` was run")
 class ScreenPartTests(Base):
     """Runs the app page and the React parts in a stand-in browser against this sidecar."""
 
@@ -2258,17 +2258,18 @@ class ScreenPartTests(Base):
         self.assertTrue(self.settings["quick_commands"])
 
     def test_the_react_parts_work_end_to_end(self):
-        src = Path(WEB) / "src"
-        shutil.rmtree(src, ignore_errors=True)
-        shutil.copytree(HERE.parent / "web" / "react", src)
-        shutil.copy(HERE / "web" / "react_parts.test.tsx", Path(WEB) / "react_parts.test.tsx")
+        own = Path(tempfile.mkdtemp(prefix="react-parts-", dir=WEB))     # a new folder, so nothing there is replaced
+        self.addCleanup(shutil.rmtree, own, True)
+        shutil.copytree(HERE.parent / "web" / "react", own / "src")
+        shutil.copy(HERE / "web" / "react_parts.test.tsx", own / "react_parts.test.tsx")
+        bundle = f"{own.name}/react_parts.bundle.mjs"
         build = subprocess.run(
-            ["npx", "esbuild", "react_parts.test.tsx", "--bundle", "--platform=node", "--format=esm",
-             "--packages=external", "--jsx=automatic", "--outfile=react_parts.bundle.mjs", "--log-level=warning"],
+            ["npx", "esbuild", f"{own.name}/react_parts.test.tsx", "--bundle", "--platform=node", "--format=esm",
+             "--packages=external", "--jsx=automatic", f"--outfile={bundle}", "--log-level=warning"],
             cwd=WEB, capture_output=True, text=True, timeout=180)
         self.assertEqual(build.returncode, 0, build.stderr[-2000:])
         self.settings.update({"allowed_origins": ["http://127.0.0.1:8788"]})
-        out = self.node("react_parts.bundle.mjs", self.engine.base_url, "http://127.0.0.1:8788")
+        out = self.node(bundle, self.engine.base_url, "http://127.0.0.1:8788")
         self.assertIn("react parts: all checks passed", out)
         self.assertEqual([c[0] for c in self.backend.calls], ["click"])      # Send after Go; Delete was cancelled
         self.assertEqual(self.backend.calls[0][1]["on"], "B2")

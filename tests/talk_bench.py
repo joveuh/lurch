@@ -1,10 +1,11 @@
-"""Plays whole conversations to the real engine on the pretend screen, with a real Claude, and checks what was done.
+"""Plays whole conversations to the real engine on the pretend screen, with a real model, and checks what was done.
 
     python3 tests/talk_bench.py               lists the cases
     python3 tests/talk_bench.py --case 12     runs 1 case
     python3 tests/talk_bench.py --all
+    python3 tests/talk_bench.py --case 12 --model omlx:<id>     a model on this Mac (tests/bench_model.py)
 
-Each run uses somebody's Claude plan. Nothing on the real screen is looked at or touched. Words go in the way the
+A run with a Claude model uses somebody's Claude plan. Nothing on the real screen is looked at or touched. Words go in the way the
 bubble sends them: a piece at a time through Engine.hearing, held as weigh() in web/bubble.html holds them, then
 Engine.start. A piece is (when, words): seconds after the talk began, or ("card", s), ("step", s) or ("done", s),
 which mean s seconds after a Go card came up, a step was taken or the work ended.
@@ -22,6 +23,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REAL_HOME = os.environ.get("HOME", "")
 SCRATCH = Path(tempfile.mkdtemp(prefix="lurch-talk-"))
+sys.path.insert(0, str(ROOT / "tests"))
+from bench_model import model_settings  # noqa: E402  (it reads 2 variables, so it comes before they are cleared)
+
 TRANSCRIBE = 0.36               # seconds speech to text takes on the owner's Mac, at the median
 HOLD_TALKING, HOLD_UNFINISHED, HOLD_OLDEST = 2.5, 3.5, 8.0      # the same as web/bubble.html
 
@@ -493,7 +497,7 @@ def play(number: int, port: int, model: str) -> tuple[bool, Seen, float]:
     claude = SCRATCH / "claude"
     claude.write_text(f'#!/bin/sh\nexport HOME="{REAL_HOME}"\nexec "{shutil.which("claude")}" "$@"\n')
     claude.chmod(0o755)
-    settings.update({"source": "claude", "claude_auth": "plan", "claude_model": model, "claude_bin": str(claude),
+    settings.update({**model_settings(model), "claude_bin": str(claude),
                      "notify": False, "speak": "off", "step_aside": False, **spec["settings"]})
     backend = spec["mac"]() if spec["mac"] else tv.DryRunBackend()
     backend.SCREENS = {**tv.DryRunBackend.SCREENS, **SCREENS}
@@ -607,7 +611,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--case", type=int, action="append", help="a case's number; may be given again")
     parser.add_argument("--all", action="store_true")
-    parser.add_argument("--model", default="opus")
+    parser.add_argument("--model", default="opus", help="opus, sonnet, haiku, omlx:<id> or ollama:<id>")
+    parser.add_argument("--out", help="also write what came of each case to this file, as JSON")
     parser.add_argument("--port", type=int, default=36618)
     parser.add_argument("--calls", action="store_true", help="print every call, of a case that passed too")
     args = parser.parse_args()
@@ -616,10 +621,14 @@ def main() -> int:
         for number, spec in CASES.items():
             print(f"{number:>3}  {spec['about']}")
         return 0
-    failed = 0
+    failed, kept = 0, []
     for number in numbers:
         passed, seen, took = play(number, args.port, args.model)
         failed += not passed
+        if args.out:
+            kept.append({"case": number, "about": CASES[number]["about"], "passed": passed, "took": round(took, 1),
+                         "steps": seen.steps, "cards": seen.cards, "lines": seen.lines})
+            Path(args.out).write_text(json.dumps(kept, indent=1, default=str))
         steps = "; ".join(f"{t:.1f}s {n} {a.get('name') or a.get('text') or a.get('on') or a.get('keys') or a.get('window') or ''}"
                           for t, n, a in seen.steps)
         print(f"case {number:>2} {'passed' if passed else 'FAILED'} in {took:.0f} s | {steps or 'no steps'}", flush=True)

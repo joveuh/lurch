@@ -74,8 +74,10 @@ class NotificationTests(unittest.TestCase):
 
     def test_every_program_that_runs_a_real_model_has_notifications_off(self):
         folder = Path(__file__).resolve().parent
+        # bench_model.py only says what --model means, and the programs that call it are the ones that run it
         programs = [p for p in [*folder.glob("*.py"), *(folder.parent / "tools").glob("*.py")]
-                    if not p.name.startswith("test_") and '"claude_model"' in p.read_text(encoding="utf-8")]
+                    if not p.name.startswith("test_") and p.name != "bench_model.py"
+                    and re.search(r'"claude_model"|model_settings\(', p.read_text(encoding="utf-8"))]
         self.assertGreater(len(programs), 3)
         for program in programs:
             self.assertIn('"notify": False', program.read_text(encoding="utf-8"), program.name)

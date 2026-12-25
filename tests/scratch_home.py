@@ -15,6 +15,8 @@ import os
 import shutil
 import tempfile
 
+import webtest_folder  # noqa: F401  refuses a project folder in LURCH_WEBTEST, for every test file
+
 SCRATCH_HOME = tempfile.mkdtemp(prefix="tv-scratch-home-")
 atexit.register(shutil.rmtree, SCRATCH_HOME, True)
 os.environ["HOME"] = SCRATCH_HOME

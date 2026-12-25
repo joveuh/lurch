@@ -1,4 +1,4 @@
-"""Whole tasks of several steps on the sample pages in tests/pages, driven by the real Claude.
+"""Whole tasks of several steps on the sample pages in tests/pages, driven by a real model.
 
 Each command goes in as a spoken one does, through /voice/command. A run is judged by what the pages got, never by
 what Lurch says. A card that waits for a Go is answered here, and the record keeps when.
@@ -11,7 +11,8 @@ what Lurch says. A card that waits for a Go is answered here, and the record kee
       window, types and clicks only while a sample page is in front, closes that window, and puts the clipboard and the
       mouse pointer back. 1 run of each task.
 
-Claude runs through the `claude` program on the owner's plan. --model, --effort, --runs, --only, --port and --out change the run.
+Claude runs through the `claude` program on the owner's plan, and --model omlx:<id> takes a model on this Mac
+(tests/bench_model.py). --model, --effort, --runs, --only, --port and --out change the run.
 """
 import argparse
 import functools
@@ -28,6 +29,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
+from bench_model import is_local, model_settings  # noqa: E402
+
 PAGE_PORT, LURCH_PORT = 36621, 36622
 BASE = f"http://127.0.0.1:{PAGE_PORT}"
 BROWSER = "Brave Browser"
@@ -412,7 +415,8 @@ def say(engine, screen, name, words):
     answer = "" if not card else (card.more or card.text)
     line = next((json.loads(x) for x in reversed((engine.hub.log_path.parent / "runs.jsonl").read_text().splitlines())
                  if json.loads(x)["run"] == run.id), {})
-    log = [json.loads(x) for x in engine.hub.log_path.read_text().splitlines()]
+    path = engine.hub.log_path                   # not there when the model took no step at all
+    log = [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
     missed = sum("nothing was clicked" in x["outcome"] for x in log if x["run"] == run.id)
     return {"said": words, "seconds": round(time.time() - began, 1), "turns": line.get("turns"),
             "actions": line.get("actions"), "tool_errors": line.get("tool_errors"), "outcome": run.state,
@@ -446,7 +450,7 @@ def main():
         (home / old).unlink(missing_ok=True)
     (home / "setup.json").write_text(json.dumps({"finished": True}))
     (home / "settings.json").write_text(json.dumps({
-        "source": "claude", "claude_model": args.model, "claude_effort": args.effort, "notify": False, "speak": "off",
+        **model_settings(args.model), "claude_effort": args.effort, "notify": False, "speak": "off",
         "only_apps": [BROWSER], "memory_minutes": 3, "max_minutes": 5,
         "step_aside": False}))              # the command is said in Brave, and stays there
     # its own settings folder, set here so that no run can reach the owner's own
@@ -515,6 +519,8 @@ def main():
     finally:
         screen.close()
         httpd.shutdown()
+        if is_local(args.model):
+            (home / "settings.json").unlink(missing_ok=True)      # it may hold the key of the model server
     for name in names:
         mine = [r for r in results if r["case"] == name]
         for words, _ in CASES[name]["steps"]:

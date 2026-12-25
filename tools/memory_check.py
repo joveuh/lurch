@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Holds scripted conversations with Lurch through the real `claude` program, and checks that it remembers them.
+"""Holds scripted conversations with Lurch through a real model, and checks that it remembers them.
 
     python3 tools/memory_check.py                      # every conversation
     python3 tools/memory_check.py --only stopped       # 1 of them
     python3 tools/memory_check.py --list
+    python3 tools/memory_check.py --model omlx:<id>    # a model on this Mac (tests/bench_model.py)
 
 Nothing on the real screen is looked at or touched. The screen is a pretend one that holds a list of people in
 Brave and a page for each of them, and Lurch's folder is a scratch one, so the owner's settings, records and
-running app are left alone. Each command is 1 run of the plan sign-in; all the conversations together are about 94.
+running app are left alone. With a Claude model, each command is 1 run of the plan sign-in; all the conversations together are about 94.
 """
 import argparse
 import json
@@ -26,7 +27,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 for _name in [k for k in os.environ if k.startswith(("CLAUDE", "ANTHROPIC"))]:
     del os.environ[_name]                   # none of a Claude session's own variables, as when the Finder opens the app
+sys.path.insert(0, str(ROOT / "tests"))
 import lurch  # noqa: E402
+from bench_model import is_local, model_settings  # noqa: E402
 
 PEOPLE = [("John Roe", "Montreal, Canada"), ("Jane Doe", "Austin, USA"), ("Ann Poe", "Denver, USA"),
           ("Eve Coe", "Toronto, Canada"), ("Lee Noe", "Berlin, Germany"), ("Max Zoe", "Madrid, Spain"),
@@ -138,7 +141,7 @@ class Talk:
         program.write_text(f'#!/bin/bash\nset -o pipefail\n"{options.claude}" "$@" | tee -a "{self.stream}"\n')
         program.chmod(0o755)
         settings = lurch.Settings()
-        settings.update({"source": "claude", "claude_auth": "plan", "claude_model": options.model, "notify": False,
+        settings.update({**model_settings(options.model), "notify": False,
                          "claude_bin": str(program), "speak": "off", "step_aside": False})
         self.site = options.site
         self.backend = PeopleBackend(options.site, trap)
@@ -391,7 +394,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", action="append", choices=list(CASES), help="only this conversation (repeatable)")
     parser.add_argument("--list", action="store_true", help="name the conversations and stop")
-    parser.add_argument("--model", default="opus", help="opus, sonnet or haiku")
+    parser.add_argument("--model", default="opus", help="opus, sonnet, haiku, omlx:<id> or ollama:<id>")
     parser.add_argument("--site", default="the outreach app", help="what the owner calls the page with the list")
     parser.add_argument("--port", type=int, default=36641)
     parser.add_argument("--claude", default=shutil.which("claude") or "claude")
@@ -414,7 +417,7 @@ def main():
                                   capture_output=True, text=True)
             print(done.stdout.rsplit("\n", 2)[0] + (done.stderr[-2000:] if done.returncode else ""), flush=True)
             return done.returncode
-        with ThreadPoolExecutor(3) as pool:
+        with ThreadPoolExecutor(1 if is_local(args.model) else 3) as pool:    # a local model takes them 1 by 1
             failed = sum(map(bool, pool.map(alone, enumerate(wanted))))
         print(f"{failed} of {len(wanted)} conversations failed" if failed else f"all {len(wanted)} conversations passed")
         return 1 if failed else 0

@@ -17,10 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
 from test_lurch import Base, call, say  # noqa: E402
+from webtest_folder import REFUSED, WEB  # noqa: E402
 
 
 HERE = Path(__file__).resolve().parent
-WEB = os.getenv("LURCH_WEBTEST", "")
 
 
 class NotesBase(Base):
@@ -382,7 +382,7 @@ class ANoteIsConfirmedAtOnce(NotesBase):
         self.do("make a note", call("save_note", text="milk and eggs went into 1 search"), look, via="mic")
         self.assertEqual(meanwhile, [(True, ["Noted: milk and eggs went into 1 search"])])
 
-    @unittest.skipUnless(WEB, "set LURCH_WEBTEST to a folder that has node_modules with jsdom")
+    @unittest.skipUnless(WEB, REFUSED or "set LURCH_WEBTEST to a folder that has node_modules with jsdom")
     def test_the_bubble_page_shows_the_line(self):
         shutil.copy(HERE / "web" / "noted_page.test.mjs", Path(WEB) / "noted_page.test.mjs")
         page = subprocess.Popen(["node", "noted_page.test.mjs", self.engine.base_url], cwd=WEB, text=True,

@@ -20,12 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scratch_home  # noqa: E402,F401
 import lurch as tv  # noqa: E402
 from pretend_screen import CHAT_WINDOW, PAGE_WINDOW, PretendClipboard, PretendMac  # noqa: E402
-from test_bubble import WEB  # noqa: E402
+from test_bubble import REFUSED, WEB  # noqa: E402
 from test_lurch import Base, call, say  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 NODE = bool(WEB and Path(WEB, "node_modules", "jsdom").exists() and shutil.which("node"))
-NEEDS_JSDOM = "set LURCH_WEBTEST to a folder where `npm install jsdom` was run"
+NEEDS_JSDOM = REFUSED or "set LURCH_WEBTEST to a folder where `npm install jsdom` was run"
 
 
 class AnswerCardTests(unittest.TestCase):

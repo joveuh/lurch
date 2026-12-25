@@ -146,6 +146,8 @@ A local model has to be able to call tools. With Ollama, `ollama pull gemma4:12b
 python3 lurch.py bench --all
 ```
 
+That plays 5 small jobs with each model. `python3 tools/try_models.py --help` shows the longer comparison, on the conversations and tasks the tests use.
+
 **Speech to text:** choose **Voice** in the settings and pick a model under Speech to text. The list shows the ones Handy has downloaded. Until you pick one, Lurch can only take typed tasks from the bubble. [docs/settings.md](docs/settings.md#speech-to-text-without-handy) shows how to use another program.
 
 ## Give it a task

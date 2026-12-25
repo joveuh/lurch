@@ -57,6 +57,8 @@ npm install --prefix ~/lurch-webtest jsdom@31.3.0 react@19.3.0 react-dom@19.3.0 
 LURCH_WEBTEST=~/lurch-webtest python3 -m unittest discover -s tests
 ```
 
+Give these tests a folder of their own, because they write into it. They refuse a folder that holds `.git` or is inside one that does (your home folder doesn't count), and a folder with a `src` folder in it. Those page tests are then skipped, and the reason is printed. If `~/lurch-webtest` still has a `src` from before this check, delete that `src`.
+
 ## Try whole tasks in web pages
 
 `tests/whole_tasks.py` gives Claude commands of several steps on 2 sample sites in `tests/pages`, a shop and a list of people to reach out to, and judges each run by what the pages got. It uses your Claude plan, so the other tests leave it out. On the pretend screen it touches nothing:
